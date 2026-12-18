@@ -102,3 +102,4 @@ a{color:#b9a8ff}
 .scene{touch-action:none}
 #act{position:sticky;bottom:calc(var(--safe-b) + 8px);z-index:50}
 .hintbtn{background:none;color:var(--mute);font-size:14px;padding:6px;width:100%}
+.pc.fresh{transition:none}

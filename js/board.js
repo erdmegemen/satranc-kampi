@@ -71,7 +71,7 @@ export class Board {
       if (found) { img = old.get(found); old.delete(found); }
       else {
         img = document.createElement('img');
-        img.className = 'pc';
+        img.className = 'pc fresh'; // no slide-in from the corner on first placement
         img.src = PIECE_IMG(code[0], code[1]);
         img.dataset.code = code;
         img.draggable = false;
@@ -82,6 +82,8 @@ export class Board {
     for (const img of old.values()) { img.classList.add('gone'); setTimeout(() => img.remove(), 250); }
     this.pieces = next;
     this.place();
+    const fresh = this.layer.querySelectorAll('.fresh');
+    if (fresh.length) { void this.layer.offsetWidth; fresh.forEach(i => i.classList.remove('fresh')); }
   }
 
   place() {
