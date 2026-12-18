@@ -22,6 +22,8 @@ export class Board {
     this.buildGrid();
     this.bindInput();
     new ResizeObserver(() => this.place()).observe(root);
+    // tilt animates; square rects are only final once it ends (slow phones finish late)
+    this.plane.addEventListener('transitionend', () => this.place());
   }
 
   buildGrid() {
