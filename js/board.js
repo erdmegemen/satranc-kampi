@@ -163,7 +163,7 @@ export class Board {
       if (to && to !== d.sq) this.tryMove(d.sq, to); else this.place();
     };
     this.root.addEventListener('pointerup', end);
-    this.root.addEventListener('pointercancel', end);
+    this.root.addEventListener('pointercancel', () => { if (drag) { this.pieces.get(drag.sq)?.classList.remove('drag'); drag = null; this.place(); } });
   }
 
   select(sq) {

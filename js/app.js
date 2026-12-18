@@ -6,8 +6,10 @@ import { LEVELS } from '../data/levels.js';
 const KEY = 'satranc.v1';
 const S = Object.assign({ done: {}, xp: 0, days: [], review: {}, fails: {}, voice: false, sound: true }, JSON.parse(localStorage.getItem(KEY) || '{}'));
 const save = () => localStorage.setItem(KEY, JSON.stringify(S));
-const today = () => new Date().toISOString().slice(0, 10);
-const addDays = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
+// local calendar date (toISOString is UTC: in Turkey 00-03 would count as yesterday)
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const today = () => ymd(new Date());
+const addDays = (n) => ymd(new Date(Date.now() + n * 864e5));
 function markDay() { if (!S.days.includes(today())) { S.days.push(today()); S.days = S.days.slice(-60); save(); } }
 
 // flat path: lesson, lesson, lesson, quiz per level
@@ -58,7 +60,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 function home() {
   const idx = unlockedIdx(), next = PATH[idx];
   const due = Object.entries(S.review).filter(([, r]) => r.due <= today()).length;
-  const week = (() => { const d = new Date(), wd = (d.getDay() + 6) % 7; return Array.from({ length: 7 }, (_, i) => S.days.includes(new Date(Date.now() - (wd - i) * 864e5).toISOString().slice(0, 10))); })();
+  const week = (() => { const wd = (new Date().getDay() + 6) % 7; return Array.from({ length: 7 }, (_, i) => S.days.includes(addDays(i - wd))); })();
   const pct = Math.round(idx / PATH.length * 100);
   h(`
   <div class="top"><h1>♞ Satranç Kampı</h1><span class="pill">⚡ ${S.xp} XP</span></div>
@@ -107,7 +109,15 @@ function runExercise(board, ex, ui) {
     board.interactive = true;
     let step = 0, wrong = 0;
     ui.turn(`${me === 'w' ? '⚪ Beyaz' : '⚫ Siyah'} oynuyor · sıra sende`);
-    const finish = (res) => { board.interactive = false; board.onMove = null; resolve(res); };
+    // hint on demand: no need to fail first (ADHD: stuck = quit). Counts as 'help'.
+    ui.hint(() => {
+      if (!board.interactive) return;
+      wrong = Math.max(wrong, 1);
+      const want = new Chess(chess.fen()).move(ex.moves[step]);
+      board.clearMarks(); board.mark(want.from, 'hl-y');
+      ui.fb('no', '💡 ' + (ex.hint || 'Sarı karedeki taşa bak.'));
+    });
+    const finish = (res) => { board.interactive = false; board.onMove = null; ui.hint(null); resolve(res); };
     const playReply = async () => {
       const r = ex.moves[step];
       if (!r) return;
@@ -164,13 +174,14 @@ function runExercise(board, ex, ui) {
 function scaffold(title, total) {
   h(`<div class="top"><button class="back" id="bk">‹</button><h1>${title}</h1></div>
     <div class="prog"><i id="pg" style="width:0"></i></div>
-    <div id="bd"></div><div class="turn" id="tn"></div><div id="msg"></div><div id="act"></div>`);
+    <div id="bd"></div><div class="turn" id="tn"></div><div id="msg"></div><div id="hn"></div><div id="act"></div>`);
   document.getElementById('bk').onclick = () => { speechSynthesis?.cancel(); location.hash = ''; home(); };
   const board = new Board(document.getElementById('bd'));
   const ui = {
     prog: (i) => document.getElementById('pg').style.width = (i / total * 100) + '%',
     turn: (t) => document.getElementById('tn').textContent = t,
     msg: (html) => { document.getElementById('msg').innerHTML = `<div class="bubble">${html}</div>`; say(html); },
+    hint: (fn) => { const d = document.getElementById('hn'); d.innerHTML = fn ? '<button class="hintbtn">💡 Takıldım, ipucu ver</button>' : ''; if (fn) d.firstChild.onclick = fn; },
     fb: (k, t) => { document.getElementById('msg').innerHTML = `<div class="fb ${k}">${t}</div>`; },
     wait: (label = 'Devam →', cls = 'big') => new Promise(r => { const a = document.getElementById('act'); a.innerHTML = `<button class="${cls}">${label}</button>`; a.firstChild.onclick = () => { a.innerHTML = ''; r(); }; }),
   };
@@ -185,8 +196,8 @@ function award(res, key) {
 }
 
 // ---------- lesson ----------
-async function lesson(p) {
-  const L = p.item, steps = L.intro || [], total = steps.length + 1 + L.exercises.length;
+async function lesson(p, skipIntro = false) {
+  const L = p.item, steps = skipIntro ? [] : (L.intro || []), total = steps.length + 1 + L.exercises.length;
   const { board, ui } = scaffold(L.title, total);
   let n = 0;
   board.interactive = false;
@@ -236,7 +247,7 @@ async function lesson(p) {
     resultScreen('🎉 Ders geçildi!', `${good}/${L.exercises.length} doğru · +20 XP bonus`, true);
   } else {
     S.fails[p.id] = (S.fails[p.id] || 0) + 1; save();
-    resultScreen('Az kaldı! 💪', `${good}/${L.exercises.length} doğru. Geçmek için ${need} lazım. Kaçırdıkların tekrar listesine eklendi.`, false, () => lesson(p), S.fails[p.id] >= 2 ? () => { S.done[p.id] = true; save(); home(); } : null);
+    resultScreen('Az kaldı! 💪', `${good}/${L.exercises.length} doğru. Geçmek için ${need} lazım. Kaçırdıkların tekrar listesine eklendi.`, false, () => lesson(p, true), S.fails[p.id] >= 2 ? () => { S.done[p.id] = true; save(); home(); } : null);
   }
 }
 
@@ -254,8 +265,14 @@ function resultScreen(title, sub, ok, retry, skip) {
 // ---------- quiz (every 3 lessons) ----------
 async function quiz(p) {
   const lv = p.item;
-  const pool = [...(lv.quiz || []), ...lv.lessons.flatMap(l => l.exercises)];
-  const qs = pool.map(e => [Math.random(), e]).sort((a, b) => a[0] - b[0]).map(x => x[1]).slice(0, 6);
+  // 2 per lesson so every idea is checked: quiz items + that lesson's exercises, shuffled
+  const shuffle = (a) => a.map(e => [Math.random(), e]).sort((x, y) => x[0] - y[0]).map(x => x[1]);
+  // untagged quiz items are spread round-robin over the lessons
+  const qpool = shuffle((lv.quiz || []).map((q, i) => ({ ...q, lesson: q.lesson ?? i % lv.lessons.length })));
+  const qs = shuffle(lv.lessons.flatMap((l, li) => {
+    const own = qpool.filter(q => q.lesson === li);
+    return [...own, ...shuffle(l.exercises)].slice(0, 2);
+  }));
   const { board, ui } = scaffold('🏆 Toplu kontrol', qs.length);
   board.setTilt(14);
   let good = 0;
@@ -269,7 +286,10 @@ async function quiz(p) {
   if (good >= 4) {
     S.done[p.id] = true; S.xp += 50; save(); sfx.win(); confetti();
     resultScreen(`🏆 Seviye ${p.lv + 1} tamam!`, `${good}/6 · +50 XP${lv.boss ? '<br><br>👾 Boss görevi: ' + lv.boss : ''}`, true);
-  } else resultScreen('Bir tur daha 💪', `${good}/6 ilk denemede doğru. 4 gerekli. Dersleri hızlıca gözden geçirip tekrar dene.`, false, () => quiz(p));
+  } else {
+    S.fails[p.id] = (S.fails[p.id] || 0) + 1; save();
+    resultScreen('Bir tur daha 💪', `${good}/6 ilk denemede doğru. 4 gerekli. Dersleri hızlıca gözden geçirip tekrar dene.`, false, () => quiz(p), S.fails[p.id] >= 2 ? () => { S.done[p.id] = true; save(); home(); } : null);
+  }
 }
 
 // ---------- spaced review ----------
