@@ -99,6 +99,7 @@ function open(i) { const p = PATH[i]; p.kind === 'lesson' ? lesson(p) : quiz(p);
 function runExercise(board, ex, ui) {
   return new Promise(resolve => {
     const chess = new Chess(ex.fen);
+    window.__ex = ex; // test hook: lets the self-test play the expected line
     const me = chess.turn();
     board.setFlip(me === 'b');
     board.clearMarks();
