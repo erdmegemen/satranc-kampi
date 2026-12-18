@@ -91,10 +91,10 @@ export const MORE = [
       "explain": "Nc7+ şah ve vezire çatal. Vezir bedava!"
      },
      {
-      "fen": "4k3/8/3r1n2/8/4P3/8/8/4K3 w - - 0 1",
+      "fen": "4k3/8/3r1n2/8/4P3/8/8/6K1 w - - 0 1",
       "moves": [
        "e5",
-       "Rd5",
+       "Re6",
        "exf6"
       ],
       "accept": [],
@@ -413,10 +413,10 @@ export const MORE = [
     "explain": "Çatal! Nf6+ ve kale gitti."
    },
    {
-    "fen": "4k3/8/3r1r2/8/4P3/8/8/4K3 w - - 0 1",
+    "fen": "4k3/8/3r1r2/8/4P3/8/8/6K1 w - - 0 1",
     "moves": [
      "e5",
-     "Rd5",
+     "Rde6",
      "exf6"
     ],
     "accept": [],
