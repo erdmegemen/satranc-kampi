@@ -1,5 +1,5 @@
-// 3D-tilted DOM board. Squares live in a CSS-tilted plane (hit-testing stays exact);
-// pieces live in a flat overlay placed on each square's projected box, so they "stand up".
+// Flat DOM board. Pieces sit in % positions (no measuring); input maps finger
+// coordinates to squares with plain math (iOS hit-testing on 3D layers was unreliable).
 import { Chess } from '../vendor/chess.js';
 
 const FILES = 'abcdefgh';
@@ -14,16 +14,12 @@ export class Board {
     this.sel = null;
     this.pieces = new Map(); // square -> img
     root.classList.add('scene');
-    root.innerHTML = `<div class="plane"><div class="grid"></div><svg class="arrows" viewBox="0 0 8 8"></svg></div><div class="pieces"></div>`;
-    this.plane = root.querySelector('.plane');
+    root.innerHTML = `<div class="grid"></div><svg class="arrows" viewBox="0 0 8 8"></svg><div class="pieces"></div>`;
     this.grid = root.querySelector('.grid');
     this.svg = root.querySelector('.arrows');
     this.layer = root.querySelector('.pieces');
     this.buildGrid();
     this.bindInput();
-    new ResizeObserver(() => this.place()).observe(root);
-    // tilt animates; square rects are only final once it ends (slow phones finish late)
-    this.plane.addEventListener('transitionend', () => this.place());
   }
 
   buildGrid() {
@@ -46,10 +42,11 @@ export class Board {
     if (flipped === this.flipped) return;
     this.flipped = flipped;
     this.buildGrid();
+    this.pieces.forEach(i => i.classList.add('fresh')); // snap, don't slide across the board
     this.place();
+    void this.layer.offsetWidth;
+    this.pieces.forEach(i => i.classList.remove('fresh'));
   }
-
-  setTilt(deg) { this.root.style.setProperty('--tilt', deg + 'deg'); setTimeout(() => this.place(), 420); this.place(); }
 
   // Sync pieces with a FEN; pieces that moved slide (matched by type+color).
   setFen(fen) {
@@ -58,12 +55,10 @@ export class Board {
     for (const row of this.chess.board()) for (const p of row) if (p) want.set(p.square, p.color + p.type);
     const old = new Map(this.pieces);
     const next = new Map();
-    // keep pieces already on the right square
     for (const [sq, code] of want) {
       const img = old.get(sq);
       if (img && img.dataset.code === code) { next.set(sq, img); old.delete(sq); want.delete(sq); }
     }
-    // move a leftover piece of same code if possible
     for (const [sq, code] of want) {
       let found = null;
       for (const [osq, img] of old) if (img.dataset.code === code) { found = osq; break; }
@@ -87,19 +82,14 @@ export class Board {
   }
 
   place() {
-    const base = this.root.getBoundingClientRect();
-    const full = base.width / 8;
     for (const [sq, img] of this.pieces) {
-      const r = this.sq[sq].getBoundingClientRect();
-      const s = r.width / full; // depth scale
-      img.style.width = full * 0.92 + 'px';
-      img.style.transform = `translate(${r.left - base.left + r.width / 2}px, ${r.bottom - base.top - r.height * 0.18}px) translate(-50%, -100%) scale(${s})`;
-      img.style.zIndex = Math.round(r.bottom);
+      const [x, y] = this.center(sq);
+      img.style.transform = `translate(${(x - 0.5) * 100}%, ${(y - 0.5) * 100}%)`;
     }
   }
 
   clearMarks() {
-    for (const d of Object.values(this.sq)) d.classList.remove('hl-g', 'hl-r', 'hl-y', 'sel', 'dot', 'last', 'shake');
+    for (const d of Object.values(this.sq)) d.classList.remove('hl-g', 'hl-r', 'hl-y', 'sel', 'dot', 'cap', 'last', 'shake');
     this.svg.innerHTML = '';
   }
 
@@ -130,38 +120,46 @@ export class Board {
   shake(sq) { const d = this.sq[sq]; if (!d) return; d.classList.remove('shake'); void d.offsetWidth; d.classList.add('shake'); }
 
   // ---- input: tap-tap and drag share one pointer path ----
+  sqAt(x, y) {
+    const b = this.root.getBoundingClientRect();
+    let f = Math.floor((x - b.left) / b.width * 8), r = Math.floor((y - b.top) / b.height * 8);
+    if (f < 0 || f > 7 || r < 0 || r > 7) return null;
+    if (this.flipped) { f = 7 - f; r = 7 - r; }
+    return FILES[f] + (8 - r);
+  }
+
   bindInput() {
     let drag = null;
-    const sqAt = (x, y) => document.elementFromPoint(x, y)?.closest?.('.sq')?.dataset.sq;
     this.root.addEventListener('pointerdown', e => {
       if (!this.interactive) return;
-      const sq = sqAt(e.clientX, e.clientY);
+      e.preventDefault();
+      const sq = this.sqAt(e.clientX, e.clientY);
       if (!sq) return;
       const p = this.chess.get(sq);
-      if (this.sel && this.sel !== sq && !(p && p.color === this.chess.turn())) { this.tryMove(this.sel, sq); return; }
-      if (p && p.color === this.chess.turn()) {
+      const mine = p && p.color === this.chess.turn();
+      if (this.sel && this.sel !== sq && !mine) { this.tryMove(this.sel, sq); return; }
+      if (mine) {
         this.select(sq);
         drag = { sq, x: e.clientX, y: e.clientY, on: false, touch: e.pointerType === 'touch' };
-        this.root.setPointerCapture(e.pointerId);
+        try { this.root.setPointerCapture(e.pointerId); } catch { }
       } else this.select(null);
     });
     this.root.addEventListener('pointermove', e => {
       if (!drag) return;
       if (!drag.on && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 8) return;
       drag.on = true;
-      const img = this.pieces.get(drag.sq), base = this.root.getBoundingClientRect();
+      const img = this.pieces.get(drag.sq), b = this.root.getBoundingClientRect();
       img.classList.add('drag');
-      const lift = drag.touch ? 40 : 0;
-      img.style.transform = `translate(${e.clientX - base.left}px, ${e.clientY - base.top - lift}px) translate(-50%, -70%) scale(1.15)`;
+      const lift = drag.touch ? b.width / 10 : 0; // keep the piece visible above the finger
+      img.style.transform = `translate(${e.clientX - b.left - b.width / 16}px, ${e.clientY - b.top - lift - b.width / 16}px) scale(1.2)`;
     });
     const end = e => {
       if (!drag) return;
       const d = drag; drag = null;
       if (!d.on) return;
-      const img = this.pieces.get(d.sq);
-      img.classList.remove('drag');
-      const lift = d.touch ? 40 : 0;
-      const to = sqAt(e.clientX, e.clientY - lift);
+      this.pieces.get(d.sq)?.classList.remove('drag');
+      const lift = d.touch ? this.root.getBoundingClientRect().width / 10 : 0;
+      const to = this.sqAt(e.clientX, e.clientY - lift);
       if (to && to !== d.sq) this.tryMove(d.sq, to); else this.place();
     };
     this.root.addEventListener('pointerup', end);
@@ -169,11 +167,11 @@ export class Board {
   }
 
   select(sq) {
-    for (const d of Object.values(this.sq)) d.classList.remove('sel', 'dot');
+    for (const d of Object.values(this.sq)) d.classList.remove('sel', 'dot', 'cap');
     this.sel = sq;
     if (!sq) return;
     this.mark(sq, 'sel');
-    for (const m of this.chess.moves({ square: sq, verbose: true })) this.mark(m.to, 'dot');
+    for (const m of this.chess.moves({ square: sq, verbose: true })) this.mark(m.to, m.captured ? 'cap' : 'dot');
   }
 
   tryMove(from, to) {

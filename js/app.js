@@ -1,10 +1,11 @@
 import { Chess } from '../vendor/chess.js';
 import { Board } from './board.js';
 import { LEVELS } from '../data/levels.js';
+import { BOT, botMove } from './bot.js';
 
 // ---------- state ----------
 const KEY = 'satranc.v1';
-const S = Object.assign({ done: {}, xp: 0, days: [], review: {}, fails: {}, voice: false, sound: true }, JSON.parse(localStorage.getItem(KEY) || '{}'));
+const S = Object.assign({ done: {}, xp: 0, days: [], review: {}, fails: {}, voice: false, sound: true, bot: 0, color: 'w' }, JSON.parse(localStorage.getItem(KEY) || '{}'));
 const save = () => localStorage.setItem(KEY, JSON.stringify(S));
 // local calendar date (toISOString is UTC: in Turkey 00-03 would count as yesterday)
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -70,6 +71,7 @@ function home() {
     ${next ? `<button class="big" id="go">▶ Başla</button>` : ''}
   </div>
   ${due ? `<button class="big green" id="rev">🔁 Tekrar et (${Math.min(due, 5)})</button>` : ''}
+  <button class="ghost" id="fp">🤖 Bota karşı serbest oyun</button>
   <div class="lvl"><small>Bu hafta</small><div class="ring" style="margin-top:8px">${week.map(o => `<i class="${o ? 'on' : ''}"></i>`).join('')}</div></div>
   <div class="stats">
     <div class="stat"><b>${Object.keys(S.done).length}</b><span>tamamlanan</span></div>
@@ -90,6 +92,7 @@ function home() {
   <p class="muted center">Taş görselleri: Colin M.L. Burnett (CC BY-SA 3.0) · Hamle motoru: chess.js</p>`);
   document.getElementById('go')?.addEventListener('click', () => open(idx));
   document.getElementById('rev')?.addEventListener('click', review);
+  document.getElementById('fp').onclick = play;
   document.querySelectorAll('.node').forEach(b => b.addEventListener('click', () => { const i = +b.dataset.i; if (i <= idx) open(i); else toast('Önce öncekini bitir 🔒'); }));
   document.getElementById('snd').onclick = () => { S.sound = !S.sound; save(); home(); };
   document.getElementById('vc').onclick = () => { S.voice = !S.voice; save(); home(); if (S.voice) say('Sesli anlatım açık.'); };
@@ -181,7 +184,7 @@ function scaffold(title, total) {
     prog: (i) => document.getElementById('pg').style.width = (i / total * 100) + '%',
     turn: (t) => document.getElementById('tn').textContent = t,
     msg: (html) => { document.getElementById('msg').innerHTML = `<div class="bubble">${html}</div>`; say(html); },
-    hint: (fn) => { const d = document.getElementById('hn'); d.innerHTML = fn ? '<button class="hintbtn">💡 Takıldım, ipucu ver</button>' : ''; if (fn) d.firstChild.onclick = fn; },
+    hint: (fn, label = '💡 Takıldım, ipucu ver') => { const d = document.getElementById('hn'); d.innerHTML = fn ? `<button class="hintbtn">${label}</button>` : ''; if (fn) d.firstChild.onclick = fn; },
     fb: (k, t) => { document.getElementById('msg').innerHTML = `<div class="fb ${k}">${t}</div>`; },
     wait: (label = 'Devam →', cls = 'big') => new Promise(r => { const a = document.getElementById('act'); a.innerHTML = `<button class="${cls}">${label}</button>`; a.firstChild.onclick = () => { a.innerHTML = ''; r(); }; }),
   };
@@ -201,8 +204,6 @@ async function lesson(p, skipIntro = false) {
   const { board, ui } = scaffold(L.title, total);
   let n = 0;
   board.interactive = false;
-  // narration with animated board, deep tilt
-  board.setTilt(30);
   for (const s of steps) {
     ui.prog(n++);
     board.setFlip(!!s.flip);
@@ -213,7 +214,22 @@ async function lesson(p, skipIntro = false) {
     ui.turn('');
     ui.msg(s.text);
     if (s.move) {
-      await ui.wait('▶ Göster', 'ghost');
+      // the student plays the shown move; "show me" is the escape hatch
+      const want = new Chess(s.fen).move(s.move);
+      board.mark(want.from, 'hl-y');
+      if (!(s.arrows || []).some(([a, b]) => a === want.from && b === want.to)) board.arrow(want.from, want.to, 'y');
+      ui.turn('👆 Sarı taşı oka doğru sen oynat');
+      await new Promise(done => {
+        const go = () => { board.interactive = false; board.onMove = null; ui.hint(null); done(); };
+        board.interactive = true;
+        board.onMove = (m) => {
+          if (m.from === want.from && m.to === want.to) return go();
+          sfx.no(); board.shake(m.from); board.setFen(s.fen);
+          ui.turn('Neredeyse! Sarı karedeki taşı ok yönünde oynat 👆');
+        };
+        ui.hint(go, '▶ Bana göster');
+      });
+      ui.turn('');
       const c = new Chess(s.fen); const m = c.move(s.move);
       board.clearMarks(); board.setFen(c.fen()); board.mark(m.from, 'last'); board.mark(m.to, 'last'); sfx.move();
       if (s.after) ui.msg(s.after);
@@ -228,7 +244,6 @@ async function lesson(p, skipIntro = false) {
   say(L.slogan + '. ' + L.idea);
   await ui.wait('Şimdi sen dene 💪');
   document.getElementById('bd').style.display = '';
-  board.setTilt(14);
   // exercises
   let good = 0;
   for (let i = 0; i < L.exercises.length; i++) {
@@ -274,7 +289,6 @@ async function quiz(p) {
     return [...own, ...shuffle(l.exercises)].slice(0, 2);
   }));
   const { board, ui } = scaffold('🏆 Toplu kontrol', qs.length);
-  board.setTilt(14);
   let good = 0;
   for (let i = 0; i < qs.length; i++) {
     ui.prog(i);
@@ -297,7 +311,6 @@ async function review() {
   const ex = allEx().filter(e => S.review[e.key] && S.review[e.key].due <= today()).slice(0, 5);
   if (!ex.length) return home();
   const { board, ui } = scaffold('🔁 Tekrar', ex.length);
-  board.setTilt(14);
   for (let i = 0; i < ex.length; i++) {
     ui.prog(i);
     ui.msg(`<b>${i + 1}/${ex.length}</b> · ${ex[i].from}: ${ex[i].q || 'En iyi hamleyi bul.'}`);
@@ -305,6 +318,52 @@ async function review() {
   }
   markDay(); sfx.win();
   resultScreen('Tekrar bitti ✅', 'Beyin kası çalıştı. Kaçırdıklar birkaç gün sonra yine gelecek.', true);
+}
+
+// ---------- free play vs bot ----------
+function play() {
+  const { board, ui } = scaffold('🤖 Serbest oyun', 1);
+  const bar = document.getElementById('act');
+  let chess, game = 0, thinking = false;
+  const show = (m) => { board.clearMarks(); if (m) { board.mark(m.from, 'last'); board.mark(m.to, 'last'); } board.setFen(chess.fen()); };
+  const over = () => {
+    if (chess.isCheckmate()) {
+      const won = chess.turn() !== S.color;
+      ui.fb(won ? 'ok' : 'no', won ? '🏆 Mat ettin! +' + 15 * (S.bot + 1) + ' XP' : '😵 Mat oldun. Geri al ya da yeni oyun.');
+      if (won) { S.xp += 15 * (S.bot + 1); save(); sfx.win(); confetti(); }
+    } else if (chess.isGameOver()) ui.fb('no', '🤝 Berabere.');
+    else { ui.turn(chess.turn() === S.color ? 'Sıra sende' + (chess.inCheck() ? ' · ŞAH! ⚠️' : '') : '🤖 düşünüyor…'); return false; }
+    ui.turn(''); board.interactive = false; return true;
+  };
+  const botTurn = async () => {
+    const g = game; thinking = true; board.interactive = false; over();
+    await sleep(350); // let the "thinking" text paint before the search blocks the thread
+    if (g !== game) return;
+    const m = chess.move(botMove(chess, S.bot)); sfx.move(); show(m);
+    thinking = false;
+    if (!over()) board.interactive = true;
+  };
+  board.onMove = (m) => {
+    const mv = chess.move({ from: m.from, to: m.to, promotion: m.promotion }); sfx.move(); show(mv);
+    if (!over()) botTurn();
+  };
+  const start = () => {
+    game++; thinking = false; chess = new Chess();
+    board.setFlip(S.color === 'b'); show();
+    ui.msg(`${S.color === 'w' ? '⚪ Beyaz' : '⚫ Siyah'} sensin · Bot: <b>${BOT[S.bot].name}</b>. Her hamlede ŞAT: şah, alış, tehdit?`);
+    if (S.color === 'b') botTurn(); else { board.interactive = true; over(); }
+  };
+  const controls = () => {
+    bar.innerHTML = `<div class="row"><button class="ghost" id="lv">🤖 ${BOT[S.bot].name}</button><button class="ghost" id="un">↶ Geri al</button><button class="ghost" id="ng">🔄 Yeni oyun</button></div>`;
+    document.getElementById('lv').onclick = () => { S.bot = (S.bot + 1) % BOT.length; save(); controls(); toast('Bot: ' + BOT[S.bot].name); };
+    document.getElementById('un').onclick = () => {
+      if (thinking || !chess.history().length) return;
+      chess.undo(); if (chess.turn() !== S.color) chess.undo();
+      show(); ui.msg('↶ Geri alındı. Bu sefer ŞAT kontrolü yap 🙂'); board.interactive = chess.turn() === S.color; if (!board.interactive) botTurn(); else over();
+    };
+    document.getElementById('ng').onclick = () => { S.color = S.color === 'w' ? 'b' : 'w'; save(); start(); toast(S.color === 'w' ? 'Beyazla oynuyorsun' : 'Siyahla oynuyorsun'); };
+  };
+  controls(); start();
 }
 
 window.addEventListener('pointerdown', () => { if (ac?.state === 'suspended') ac.resume(); }, { passive: true });

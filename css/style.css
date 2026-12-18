@@ -1,7 +1,7 @@
 :root{
   --bg:#0f1420; --bg2:#171e2e; --card:#1d2638; --line:#2a3550; --tx:#eef2fb; --mute:#93a0bd;
   --acc:#7c5cff; --acc2:#22d3a6; --warn:#ffb020; --bad:#ff6b6b;
-  --light:#f0d9b5; --dark:#b58863; --tilt:14deg;
+  --light:#f0d9b5; --dark:#b58863;
   --safe-t:env(safe-area-inset-top); --safe-b:env(safe-area-inset-bottom);
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -49,34 +49,34 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
 .node .t b{display:block;font-size:15px}
 .node .t span{font-size:12px;color:var(--mute)}
 
-/* board */
-.scene{position:relative;width:100%;aspect-ratio:1/1;perspective:900px;perspective-origin:50% 30%;margin:6px 0 0}
-.plane{position:absolute;inset:0;transform:rotateX(var(--tilt));transform-origin:50% 60%;transition:transform .4s ease;border-radius:10px;
-  box-shadow:0 2px 0 #6b4a2f,0 6px 0 #4b331f,0 12px 0 #2e1f12,0 30px 40px #000a}
-.grid{position:absolute;inset:0;display:grid;grid-template-columns:repeat(8,1fr);grid-template-rows:repeat(8,1fr);border-radius:10px;overflow:hidden}
+/* board (flat) */
+.scene{position:relative;width:calc(100% + 16px);margin:4px -8px 0;aspect-ratio:1/1;border-radius:8px;touch-action:none;box-shadow:0 8px 24px #0008}
+.grid{position:absolute;inset:0;border-radius:8px;overflow:hidden;display:grid;grid-template-columns:repeat(8,1fr);grid-template-rows:repeat(8,1fr)}
 .sq{position:relative}
 .sq.light{background:var(--light)} .sq.dark{background:var(--dark)}
-.sq i{position:absolute;font-style:normal;font-size:9px;font-weight:700;opacity:.7;pointer-events:none}
-.sq .rk{left:2px;top:1px} .sq .fl{right:3px;bottom:0}
+.sq i{position:absolute;font-style:normal;font-size:11px;font-weight:800;opacity:.8;pointer-events:none}
+.sq .rk{left:3px;top:2px} .sq .fl{right:3px;bottom:1px}
 .sq.light i{color:var(--dark)} .sq.dark i{color:var(--light)}
-.sq.sel{box-shadow:inset 0 0 0 100px #7c5cff66}
-.sq.last{box-shadow:inset 0 0 0 100px #ffd84a55}
-.sq.hl-g{box-shadow:inset 0 0 0 100px #22d3a688}
+.sq.sel{box-shadow:inset 0 0 0 100px #7c5cff77}
+.sq.last{box-shadow:inset 0 0 0 100px #ffd84a66}
+.sq.hl-g{box-shadow:inset 0 0 0 100px #22d3a699}
 .sq.hl-r{box-shadow:inset 0 0 0 100px #ff4d4d88}
-.sq.hl-y{box-shadow:inset 0 0 0 100px #ffcc0099}
-.sq.dot::after{content:"";position:absolute;inset:36%;border-radius:50%;background:#0006}
+.sq.hl-y{box-shadow:inset 0 0 0 100px #ffcc00aa}
+.sq.dot::after{content:"";position:absolute;inset:34%;border-radius:50%;background:#0005}
+.sq.cap::after{content:"";position:absolute;inset:3%;border-radius:50%;border:5px solid #0005}
 .sq.shake{animation:shake .35s}
 @keyframes shake{25%{transform:translateX(-4px)}75%{transform:translateX(4px)}}
-.arrows{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.arrows{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2}
 .ar line{stroke-width:.17;stroke-linecap:round}
 .ar-g line{stroke:#16c79a} .ar-g polygon{fill:#16c79a}
 .ar-r line{stroke:#ff4d4d} .ar-r polygon{fill:#ff4d4d}
 .ar-y line{stroke:#ffb020} .ar-y polygon{fill:#ffb020}
-.ar{opacity:.88}
-.pieces{position:absolute;inset:0;pointer-events:none}
-.pc{position:absolute;left:0;top:0;transform-origin:50% 100%;transition:transform .32s cubic-bezier(.3,.8,.3,1),opacity .25s;filter:drop-shadow(0 5px 3px #0007);will-change:transform}
-.pc.drag{transition:none;z-index:9999!important;filter:drop-shadow(0 14px 8px #0008)}
+.ar{opacity:.85}
+.pieces{position:absolute;inset:0;pointer-events:none;z-index:1}
+.pc{position:absolute;left:0;top:0;width:12.5%;height:12.5%;transition:transform .25s cubic-bezier(.3,.8,.3,1),opacity .25s;will-change:transform}
+.pc.drag{transition:none;z-index:9;filter:drop-shadow(0 10px 6px #0008)}
 .pc.gone{opacity:0}
+.pc.fresh{transition:none}
 
 /* lesson UI */
 .bubble{background:var(--card);border-radius:18px;padding:14px 16px;font-size:17px;line-height:1.45;min-height:78px;animation:pop .25s}
@@ -99,7 +99,5 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
 .center{text-align:center}
 a{color:#b9a8ff}
 @media (min-width:900px){#app{max-width:620px}}
-.scene{touch-action:none}
 #act{position:sticky;bottom:calc(var(--safe-b) + 8px);z-index:50}
 .hintbtn{background:none;color:var(--mute);font-size:14px;padding:6px;width:100%}
-.pc.fresh{transition:none}
