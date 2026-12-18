@@ -38,7 +38,7 @@ export const MORE = [
      },
      {
       "fen": "4k3/1r6/8/5N2/8/8/8/4K3 w - - 0 1",
-      "text": "Cevap <b>d6</b>! Atın L zıplayışı hem şaha hem kaleye yetişir. \"Göster\"e bas 👇",
+      "text": "Cevap <b>d6</b>! Atın L zıplayışı hem şaha hem kaleye yetişir. Atı d6’ya sen oynat 👇",
       "move": "Nd6+",
       "after": "<b>ÇATAL!</b> Şah kaçmak zorunda, kale yalnız kaldı.",
       "afterArrows": [

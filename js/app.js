@@ -2,10 +2,17 @@ import { Chess } from '../vendor/chess.js';
 import { Board } from './board.js';
 import { LEVELS } from '../data/levels.js';
 import { BOT, botMove } from './bot.js';
+import { checkMove, analyzeGame, placementLevel, PHRASES } from './coach.js';
+let OPENINGS = []; // loaded lazily: a broken/missing openings file must not take the whole app down
+import('../data/openings.js').then(m => { OPENINGS = m.OPENINGS; if (TAB === 'acilis' && document.querySelector('.tabs')) home(); }).catch(() => { });
 
 // ---------- state ----------
 const KEY = 'satranc.v1';
-const S = Object.assign({ done: {}, xp: 0, days: [], review: {}, fails: {}, voice: false, sound: true, bot: 0, color: 'w' }, JSON.parse(localStorage.getItem(KEY) || '{}'));
+const DEF = { done: {}, xp: 0, days: [], review: {}, fails: {}, ses: true, sound: true, bot: 0, color: 'w', elo: 0, games: [], mine: [], openDone: {} };
+let saved = {}; try { saved = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch { }
+const S = Object.assign({}, DEF, saved);
+for (const k in DEF) if (typeof S[k] !== typeof DEF[k] || Array.isArray(S[k]) !== Array.isArray(DEF[k])) S[k] = DEF[k]; // wrong-typed field -> default
+if (!(S.bot >= 0 && S.bot <= 2)) S.bot = 0;
 const save = () => localStorage.setItem(KEY, JSON.stringify(S));
 // local calendar date (toISOString is UTC: in Turkey 00-03 would count as yesterday)
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -20,7 +27,7 @@ LEVELS.forEach((lv, li) => {
   PATH.push({ kind: 'quiz', lv: li, id: 'quiz-' + lv.id, item: lv });
 });
 const unlockedIdx = () => { const i = PATH.findIndex(p => !S.done[p.id]); return i < 0 ? PATH.length : i; };
-const allEx = () => PATH.filter(p => p.kind === 'lesson').flatMap(p => p.item.exercises.map((e, i) => ({ ...e, key: p.id + ':' + i, from: p.item.title })));
+const allEx = () => [...PATH.filter(p => p.kind === 'lesson').flatMap(p => p.item.exercises.map((e, i) => ({ ...e, key: p.id + ':' + i, from: p.item.title }))), ...S.mine];
 
 // ---------- sound / voice ----------
 let ac;
@@ -37,18 +44,25 @@ function tone(freqs, dur = 0.12) {
   } catch { }
 }
 const sfx = { move: () => tone([420], .06), ok: () => tone([660, 880], .09), no: () => tone([300, 240], .1), win: () => tone([523, 659, 784, 1046], .11) };
-function say(html) {
-  if (!S.voice || !window.speechSynthesis) return;
-  speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(html.replace(/<[^>]+>/g, '').replace(/[^\p{L}\p{N}\s.,!?'’-]/gu, ' '));
-  u.lang = 'tr-TR'; u.rate = 1.05;
-  speechSynthesis.speak(u);
+const voice = new Audio(); voice.preload = 'auto';
+let clips = {};
+fetch('audio/index.json').then(r => r.json()).then(j => clips = j).catch(() => { });
+// iOS only lets audio play after a user gesture: prime the element on the first tap
+window.addEventListener('pointerdown', () => { if (!voice.dataset.ok) { voice.dataset.ok = 1; voice.muted = true; voice.play().catch(() => { }).finally(() => { voice.pause(); voice.muted = false; }); } }, { passive: true });
+const coachSay = (k) => k && PHRASES[k] && say(PHRASES[k], 'c-' + k);
+function stopVoice() { voice.pause(); window.speechSynthesis?.cancel(); }
+function say(html, key) {
+  if (!S.ses) return;
+  stopVoice();
+  if (key && clips[key]) { voice.src = 'audio/' + key + '.mp3?' + clips[key]; voice.play().catch(() => { }); return; }
 }
 
 // ---------- tiny helpers ----------
 const $app = document.getElementById('app');
-const h = (s) => { $app.innerHTML = s; window.scrollTo(0, 0); };
+let screenId = 0; // bumped on every screen change; stale async work checks it
+const h = (s) => { screenId++; $app.innerHTML = s; window.scrollTo(0, 0); };
 const clean = (san) => san.replace(/[+#?!]/g, '');
+const tr = (san) => san ? san.replace(/[NBRQK]/g, c => ({ N: 'A', B: 'F', R: 'K', Q: 'V', K: 'Ş' })[c]) : san; // Turkish piece letters on screen
 function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 1600); }
 function confetti() {
   const c = document.createElement('canvas'); c.className = 'confetti'; c.width = innerWidth; c.height = innerHeight; document.body.appendChild(c);
@@ -57,21 +71,23 @@ function confetti() {
 }
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
-// ---------- home ----------
-function home() {
+// ---------- home: three tabs ----------
+let TAB = 'ders';
+function home(tab = TAB) {
+  TAB = typeof tab === 'string' ? tab : TAB;
   const idx = unlockedIdx(), next = PATH[idx];
   const due = Object.entries(S.review).filter(([, r]) => r.due <= today()).length;
   const week = (() => { const wd = (new Date().getDay() + 6) % 7; return Array.from({ length: 7 }, (_, i) => S.days.includes(addDays(i - wd))); })();
   const pct = Math.round(idx / PATH.length * 100);
-  h(`
-  <div class="top"><h1>♞ Satranç Kampı</h1><span class="pill">⚡ ${S.xp} XP</span></div>
+  const tabs = `<div class="tabs">${[['ders', '📘 Dersler'], ['mac', '♟ Maç'], ['acilis', '📖 Açılışlar']].map(([k, t]) => `<button data-tab="${k}" class="${k === TAB ? 'on' : ''}">${t}</button>`).join('')}</div>`;
+  let body = '';
+  if (TAB === 'ders') body = `
   <div class="hero">
     <h2>${next ? (next.kind === 'quiz' ? '🏆 Kontrol zamanı!' : 'Bugünkü görev') : 'Hepsi bitti! 🎉'}</h2>
     <p>${next ? (next.kind === 'quiz' ? `Seviye ${next.lv + 1} toplu kontrol: 6 soru` : `${next.item.title} · ~5 dk`) : 'Yeni dersler yakında. Tekrar yapmaya devam!'}</p>
     ${next ? `<button class="big" id="go">▶ Başla</button>` : ''}
   </div>
   ${due ? `<button class="big green" id="rev">🔁 Tekrar et (${Math.min(due, 5)})</button>` : ''}
-  <button class="ghost" id="fp">🤖 Bota karşı serbest oyun</button>
   <div class="lvl"><small>Bu hafta</small><div class="ring" style="margin-top:8px">${week.map(o => `<i class="${o ? 'on' : ''}"></i>`).join('')}</div></div>
   <div class="stats">
     <div class="stat"><b>${Object.keys(S.done).length}</b><span>tamamlanan</span></div>
@@ -83,19 +99,43 @@ function home() {
     <div class="lvl"><h3>Seviye ${li + 1}: ${lv.title}</h3><small>${lv.goal || ''}</small>
       <div class="nodes">${PATH.map((p, i) => ({ p, i })).filter(o => o.p.lv === li).map(({ p, i }) => {
     const st = S.done[p.id] ? 'done' : i === idx ? 'cur' : i > idx ? 'lock' : '';
-    const ic = S.done[p.id] ? '✓' : i > idx ? '🔒' : p.kind === 'quiz' ? '🏆' : '♟';
+    const ic = S.done[p.id] === 'placed' ? '⏩' : S.done[p.id] ? '✓' : i > idx ? '🔒' : p.kind === 'quiz' ? '🏆' : '♟';
     return `<button class="node ${st}" data-i="${i}"><span class="ic">${ic}</span><span class="t"><b>${p.kind === 'quiz' ? 'Toplu kontrol' : p.item.title}</b><span>${p.kind === 'quiz' ? '6 soru · 4 doğru geçer' : p.item.idea}</span></span></button>`;
   }).join('')}</div>
       ${lv.boss ? `<p class="muted" style="margin:10px 2px 0">👾 Boss: ${lv.boss}</p>` : ''}
-    </div>`).join('')}
-  <div class="row"><button class="ghost" id="snd">${S.sound ? '🔊' : '🔇'} Ses</button><button class="ghost" id="vc">${S.voice ? '🗣️ Anlatım açık' : '🗣️ Anlatım kapalı'}</button></div>
-  <p class="muted center">Taş görselleri: Colin M.L. Burnett (CC BY-SA 3.0) · Hamle motoru: chess.js</p>`);
-  document.getElementById('go')?.addEventListener('click', () => open(idx));
-  document.getElementById('rev')?.addEventListener('click', review);
-  document.getElementById('fp').onclick = play;
-  document.querySelectorAll('.node').forEach(b => b.addEventListener('click', () => { const i = +b.dataset.i; if (i <= idx) open(i); else toast('Önce öncekini bitir 🔒'); }));
-  document.getElementById('snd').onclick = () => { S.sound = !S.sound; save(); home(); };
-  document.getElementById('vc').onclick = () => { S.voice = !S.voice; save(); home(); if (S.voice) say('Sesli anlatım açık.'); };
+    </div>`).join('')}`;
+  if (TAB === 'mac') body = `
+  <div class="hero">
+    <h2>${S.elo ? `🎯 Seviyen: ~${S.elo} Elo` : '🎯 Seviyeni belirleyelim'}</h2>
+    <p>${S.elo ? `Önerilen bot: <b>${BOT[S.bot].name}</b>. Eğitmen kötü hamlede seni durdurur.` : 'Orta bota karşı bir maç oyna. Bitince seviyeni bulup dersleri ona göre açarım.'}</p>
+    <button class="big" id="coachm">🧑‍🏫 Eğitmenle maç</button>
+  </div>
+  <button class="ghost" id="place">🎯 ${S.elo ? 'Seviyemi yeniden ölç' : 'Seviye belirleme maçı'}</button>
+  <button class="ghost" id="fp">🤖 Serbest oyun (eğitmensiz)</button>
+  <div class="lvl"><h3>Son maçlar</h3><small>Dokun: hamle hamle sesli analiz</small>
+    <div class="nodes">${S.games.length ? S.games.map((g, i) => `<button class="node" data-g="${i}"><span class="ic">${g.res === 'win' ? '🏆' : g.res === 'loss' ? '😵' : g.res === 'draw' ? '🤝' : '⏸'}</span><span class="t"><b>${g.mode === 'placement' ? 'Seviye maçı' : 'Bot: ' + BOT[g.lvl].name} · ${g.color === 'w' ? 'Beyaz' : 'Siyah'}</b><span>${g.d} · ${Math.ceil(g.moves.length / 2)} hamle</span></span></button>`).join('') : '<p class="muted">Henüz maç yok.</p>'}</div>
+  </div>`;
+  if (TAB === 'acilis') {
+    const groups = {};
+    OPENINGS.forEach(o => { (groups[o.color] ||= {}); (groups[o.color][o.cat] ||= []).push(o); });
+    body = ['w', 'b'].filter(c => groups[c]).map(c => `
+    <div class="lvl"><h3>${c === 'w' ? '⚪ Beyaz taşlarla' : '⚫ Siyah taşlarla'}</h3>
+      ${Object.entries(groups[c]).map(([cat, list]) => `<small>${cat}</small><div class="nodes" style="margin-bottom:10px">${list.map(o => `
+        <div class="node op"><span class="ic">${S.openDone[o.id] ? '✓' : '📖'}</span><span class="t"><b>${o.name}</b><span>${o.idea}</span></span><button class="try" data-o="${o.id}">Dene</button></div>`).join('')}</div>`).join('')}
+    </div>`).join('') + '<p class="muted center">Her denemede rakip farklı cevap verebilir. Eğitmen "rakip bunu yaparsa şunu yap" diye anlatır.</p>';
+  }
+  h(`<div class="top"><h1>♞ Satranç Kampı</h1><span class="pill">⚡ ${S.xp} XP</span></div>${tabs}${body}
+  <div class="row"><button class="ghost" id="snd">${S.sound ? '🔊' : '🔇'} Ses</button><button class="ghost" id="vc">${S.ses ? '🗣️ Anlatım açık' : '🗣️ Anlatım kapalı'}</button></div>
+  <p class="muted center">Taş görselleri: Colin M.L. Burnett (CC BY-SA 3.0) · Hamle motoru: chess.js · Ses: Gemini TTS</p>`);
+  const on = (id, fn) => { const e = document.getElementById(id); if (e) e.onclick = fn; };
+  document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => home(b.dataset.tab));
+  on('go', () => open(idx)); on('rev', review);
+  on('coachm', () => match('coach')); on('place', () => match('placement')); on('fp', () => match('free'));
+  document.querySelectorAll('[data-g]').forEach(b => b.onclick = () => analysis(S.games[+b.dataset.g]));
+  document.querySelectorAll('[data-o]').forEach(b => b.onclick = () => opening(OPENINGS.find(o => o.id === b.dataset.o)));
+  document.querySelectorAll('.node[data-i]').forEach(b => b.addEventListener('click', () => { const i = +b.dataset.i; if (i <= idx) open(i); else toast('Önce öncekini bitir 🔒'); }));
+  on('snd', () => { S.sound = !S.sound; save(); home(); });
+  on('vc', () => { S.ses = !S.ses; save(); home(); if (!S.ses) stopVoice(); });
 }
 function open(i) { const p = PATH[i]; p.kind === 'lesson' ? lesson(p) : quiz(p); }
 
@@ -178,15 +218,17 @@ function scaffold(title, total) {
   h(`<div class="top"><button class="back" id="bk">‹</button><h1>${title}</h1></div>
     <div class="prog"><i id="pg" style="width:0"></i></div>
     <div id="bd"></div><div class="turn" id="tn"></div><div id="msg"></div><div id="hn"></div><div id="act"></div>`);
-  document.getElementById('bk').onclick = () => { speechSynthesis?.cancel(); location.hash = ''; home(); };
+  document.getElementById('bk').onclick = () => { stopVoice(); location.hash = ''; home(); };
+  const my = screenId, live = () => my === screenId;
   const board = new Board(document.getElementById('bd'));
   const ui = {
-    prog: (i) => document.getElementById('pg').style.width = (i / total * 100) + '%',
-    turn: (t) => document.getElementById('tn').textContent = t,
-    msg: (html) => { document.getElementById('msg').innerHTML = `<div class="bubble">${html}</div>`; say(html); },
-    hint: (fn, label = '💡 Takıldım, ipucu ver') => { const d = document.getElementById('hn'); d.innerHTML = fn ? `<button class="hintbtn">${label}</button>` : ''; if (fn) d.firstChild.onclick = fn; },
-    fb: (k, t) => { document.getElementById('msg').innerHTML = `<div class="fb ${k}">${t}</div>`; },
-    wait: (label = 'Devam →', cls = 'big') => new Promise(r => { const a = document.getElementById('act'); a.innerHTML = `<button class="${cls}">${label}</button>`; a.firstChild.onclick = () => { a.innerHTML = ''; r(); }; }),
+    live,
+    prog: (i) => { if (live()) document.getElementById('pg').style.width = (i / total * 100) + '%'; },
+    turn: (t) => { if (live()) document.getElementById('tn').textContent = t; },
+    msg: (html, key) => { if (!live()) return; document.getElementById('msg').innerHTML = `<div class="bubble">${html}</div>`; say(html, key); },
+    hint: (fn, label = '💡 Takıldım, ipucu ver') => { if (!live()) return; const d = document.getElementById('hn'); d.innerHTML = fn ? `<button class="hintbtn">${label}</button>` : ''; if (fn) d.firstChild.onclick = fn; },
+    fb: (k, t) => { if (!live()) return; document.getElementById('msg').innerHTML = `<div class="fb ${k}">${t}</div>`; },
+    wait: (label = 'Devam →', cls = 'big') => new Promise(r => { if (!live()) return; const a = document.getElementById('act'); a.innerHTML = `<button class="${cls}">${label}</button>`; a.firstChild.onclick = () => { a.innerHTML = ''; r(); }; }),
   };
   return { board, ui };
 }
@@ -204,7 +246,7 @@ async function lesson(p, skipIntro = false) {
   const { board, ui } = scaffold(L.title, total);
   let n = 0;
   board.interactive = false;
-  for (const s of steps) {
+  for (const [si, s] of steps.entries()) {
     ui.prog(n++);
     board.setFlip(!!s.flip);
     board.clearMarks();
@@ -212,7 +254,7 @@ async function lesson(p, skipIntro = false) {
     (s.hl || []).forEach(([sq, c]) => board.mark(sq, 'hl-' + c));
     (s.arrows || []).forEach(([a, b, c]) => board.arrow(a, b, c));
     ui.turn('');
-    ui.msg(s.text);
+    ui.msg(s.text, L.id + '-' + si);
     if (s.move) {
       // the student plays the shown move; "show me" is the escape hatch
       const want = new Chess(s.fen).move(s.move);
@@ -232,7 +274,7 @@ async function lesson(p, skipIntro = false) {
       ui.turn('');
       const c = new Chess(s.fen); const m = c.move(s.move);
       board.clearMarks(); board.setFen(c.fen()); board.mark(m.from, 'last'); board.mark(m.to, 'last'); sfx.move();
-      if (s.after) ui.msg(s.after);
+      if (s.after) ui.msg(s.after, L.id + '-' + si + 'a');
       if (s.afterArrows) s.afterArrows.forEach(([a, b, cc]) => board.arrow(a, b, cc));
     }
     await ui.wait();
@@ -241,7 +283,7 @@ async function lesson(p, skipIntro = false) {
   ui.prog(n++);
   document.getElementById('bd').style.display = 'none'; ui.turn('');
   document.getElementById('msg').innerHTML = `<div class="card-slogan"><div class="muted" style="color:#d9d0ff">Aklında tut</div><h2>${L.slogan}</h2><div>${L.idea}</div></div>`;
-  say(L.slogan + '. ' + L.idea);
+  say(L.slogan + '. ' + L.idea, L.id + '-slogan');
   await ui.wait('Şimdi sen dene 💪');
   document.getElementById('bd').style.display = '';
   // exercises
@@ -320,50 +362,207 @@ async function review() {
   resultScreen('Tekrar bitti ✅', 'Beyin kası çalıştı. Kaçırdıklar birkaç gün sonra yine gelecek.', true);
 }
 
-// ---------- free play vs bot ----------
-function play() {
-  const { board, ui } = scaffold('🤖 Serbest oyun', 1);
+// ---------- match vs bot: coach / free / placement ----------
+// mode: 'coach' (warns before a bad move is played), 'free', 'placement' (one game vs Orta, sets S.elo)
+function match(mode = 'coach', start = null) {
+  const coach = mode === 'coach', place = mode === 'placement';
+  const title = place ? '🎯 Seviye belirleme maçı' : coach ? '🧑‍🏫 Eğitmenle maç' : '🤖 Serbest oyun';
+  const { board, ui } = scaffold(title, 1);
   const bar = document.getElementById('act');
-  let chess, game = 0, thinking = false;
+  let chess, game = 0, thinking = false, color = start?.color || S.color, lvl = place ? 1 : S.bot, ended = false, pending = null;
   const show = (m) => { board.clearMarks(); if (m) { board.mark(m.from, 'last'); board.mark(m.to, 'last'); } board.setFen(chess.fen()); };
+  const result = () => chess.isCheckmate() ? (chess.turn() !== color ? 'win' : 'loss') : 'draw';
   const over = () => {
-    if (chess.isCheckmate()) {
-      const won = chess.turn() !== S.color;
-      ui.fb(won ? 'ok' : 'no', won ? '🏆 Mat ettin! +' + 15 * (S.bot + 1) + ' XP' : '😵 Mat oldun. Geri al ya da yeni oyun.');
-      if (won) { S.xp += 15 * (S.bot + 1); save(); sfx.win(); confetti(); }
-    } else if (chess.isGameOver()) ui.fb('no', '🤝 Berabere.');
-    else { ui.turn(chess.turn() === S.color ? 'Sıra sende' + (chess.inCheck() ? ' · ŞAH! ⚠️' : '') : '🤖 düşünüyor…'); return false; }
-    ui.turn(''); board.interactive = false; return true;
+    if (!chess.isGameOver()) { ui.turn(chess.turn() === color ? 'Sıra sende' + (chess.inCheck() ? ' · ŞAH! ⚠️' : '') : '🤖 düşünüyor…'); return false; }
+    const r = result();
+    if (r === 'win') { const xp = 15 * (lvl + 1); S.xp += xp; ui.fb('ok', `🏆 Mat ettin! +${xp} XP`); coachSay('gameWon'); sfx.win(); confetti(); }
+    else if (r === 'loss') { ui.fb('no', '😵 Mat oldun. Analizde nerede kaçtığını görelim.'); coachSay('gameLost'); }
+    else { ui.fb('no', '🤝 Berabere.'); coachSay('draw'); }
+    finish(r);
+    return true;
+  };
+  const finish = (r) => {
+    if (ended) return; ended = true;
+    ui.turn(''); board.interactive = false; ui.hint(null);
+    const g = { d: today(), moves: chess.history(), color, res: r || 'open', lvl, mode };
+    if (g.moves.length >= 4) { S.games = [g, ...S.games].slice(0, 10); save(); markDay(); }
+    bar.innerHTML = `<div class="row"><button class="big" id="an">📊 Maç analizi</button></div><div class="row" style="margin-top:8px"><button class="ghost" id="ng">🔄 Yeni maç</button><button class="ghost" id="hm2">Ana sayfa</button></div>`;
+    document.getElementById('an').onclick = () => analysis(g);
+    document.getElementById('ng').onclick = () => { S.color = color === 'w' ? 'b' : 'w'; save(); match(place ? 'coach' : mode); };
+    document.getElementById('hm2').onclick = () => home('mac');
+    if (g.moves.length < 4) document.getElementById('an').remove();
   };
   const botTurn = async () => {
     const g = game; thinking = true; board.interactive = false; over();
-    await sleep(350); // let the "thinking" text paint before the search blocks the thread
-    if (g !== game) return;
-    const m = chess.move(botMove(chess, S.bot)); sfx.move(); show(m);
+    await sleep(350); // let "thinking" paint before the search blocks the thread
+    if (g !== game || !ui.live()) return;
+    const m = chess.move(botMove(chess, lvl)); sfx.move(); show(m);
     thinking = false;
     if (!over()) board.interactive = true;
   };
-  board.onMove = (m) => {
+  const apply = (m) => {
+    pending = null; ui.hint(null);
     const mv = chess.move({ from: m.from, to: m.to, promotion: m.promotion }); sfx.move(); show(mv);
     if (!over()) botTurn();
   };
-  const start = () => {
-    game++; thinking = false; chess = new Chess();
-    board.setFlip(S.color === 'b'); show();
-    ui.msg(`${S.color === 'w' ? '⚪ Beyaz' : '⚫ Siyah'} sensin · Bot: <b>${BOT[S.bot].name}</b>. Her hamlede ŞAT: şah, alış, tehdit?`);
-    if (S.color === 'b') botTurn(); else { board.interactive = true; over(); }
+  board.onMove = (m) => {
+    if (coach) {
+      const r = checkMove(chess.fen(), m.san);
+      if (!r.ok) {
+        sfx.no(); board.place(); board.clearMarks(); board.mark(m.from, 'hl-r'); board.mark(m.to, 'hl-r');
+        ui.fb('no', '🧑‍🏫 ' + r.text + '<br><small>Başka hamle dene ya da ipucu iste.</small>');
+        coachSay(r.phrase);
+        pending = m;
+        coachChoices(r);
+        return;
+      }
+    }
+    apply(m);
+  };
+  const coachChoices = (r) => {
+    const d = document.getElementById('hn');
+    d.innerHTML = `<div class="row"><button class="ghost" id="hint">💡 İpucu</button><button class="ghost" id="anyway">Yine de oyna</button></div>`;
+    document.getElementById('hint').onclick = () => {
+      if (!r.hint) return;
+      board.clearMarks(); board.mark(r.hint.from, 'hl-y'); board.arrow(r.hint.from, r.hint.to, 'g');
+      ui.fb('ok', '💡 Yeşil oka bak: ' + tr(r.hint.san) + ' daha iyi. Sen oyna 👆'); coachSay('hintShown');
+    };
+    document.getElementById('anyway').onclick = () => pending && apply(pending);
   };
   const controls = () => {
-    bar.innerHTML = `<div class="row"><button class="ghost" id="lv">🤖 ${BOT[S.bot].name}</button><button class="ghost" id="un">↶ Geri al</button><button class="ghost" id="ng">🔄 Yeni oyun</button></div>`;
-    document.getElementById('lv').onclick = () => { S.bot = (S.bot + 1) % BOT.length; save(); controls(); toast('Bot: ' + BOT[S.bot].name); };
+    bar.innerHTML = `<div class="row">${place ? '' : `<button class="ghost" id="lv">🤖 ${BOT[lvl].name}</button>`}<button class="ghost" id="un">↶ Geri al</button><button class="ghost" id="end">🏳️ Bitir</button></div>`;
+    document.getElementById('lv')?.addEventListener('click', () => { lvl = S.bot = (S.bot + 1) % BOT.length; save(); controls(); toast('Bot: ' + BOT[lvl].name); });
     document.getElementById('un').onclick = () => {
-      if (thinking || !chess.history().length) return;
-      chess.undo(); if (chess.turn() !== S.color) chess.undo();
-      show(); ui.msg('↶ Geri alındı. Bu sefer ŞAT kontrolü yap 🙂'); board.interactive = chess.turn() === S.color; if (!board.interactive) botTurn(); else over();
+      if (thinking || place || !chess.history().length) return;
+      chess.undo(); if (chess.turn() !== color) chess.undo();
+      show(); ui.msg('↶ Geri alındı. Bu sefer ŞAT kontrolü yap 🙂'); board.interactive = chess.turn() === color; if (!board.interactive) botTurn(); else over();
     };
-    document.getElementById('ng').onclick = () => { S.color = S.color === 'w' ? 'b' : 'w'; save(); start(); toast(S.color === 'w' ? 'Beyazla oynuyorsun' : 'Siyahla oynuyorsun'); };
+    document.getElementById('end').onclick = () => { if (!thinking) { game++; finish(chess.isGameOver() ? result() : 'open'); } };
+    if (place) document.getElementById('un').remove();
   };
-  controls(); start();
+  // start
+  game++; chess = new Chess();
+  (start?.moves || []).forEach(s => chess.move(s));
+  board.setFlip(color === 'b'); show();
+  ui.msg(place ? 'Normal oyna, eğitmen karışmayacak. Maç bitince seviyeni ve hangi dersten başlayacağını söyleyeceğim.'
+    : `${color === 'w' ? '⚪ Beyaz' : '⚫ Siyah'} sensin · Bot: <b>${BOT[lvl].name}</b>.${coach ? ' Kötü bir hamle yaparsan seni durdurup uyaracağım.' : ''}`, null);
+  coachSay(place ? 'placementStart' : coach ? 'coachStart' : null);
+  controls();
+  if (chess.turn() !== color) botTurn(); else { board.interactive = true; over(); }
+}
+
+// ---------- post-game analysis ----------
+async function analysis(g) {
+  const n = g.moves.length;
+  const { board, ui } = scaffold('📊 Maç analizi', n);
+  board.setFlip(g.color === 'b'); board.setFen(new Chess().fen());
+  ui.msg('🧑‍🏫 Maçına bakıyorum… <span id="ap">0</span>/' + n, 'c-analysisStart');
+  const A = await analyzeGame(g.moves, g.color, (i) => { const e = document.getElementById('ap'); if (e) e.textContent = i; });
+  if (!ui.live()) return;
+  // turn blunders into personal review puzzles (due today)
+  (A.puzzles || []).forEach((pz, i) => {
+    const key = `g-${g.d}-${n}-${i}`;
+    if (!S.mine.some(x => x.key === key)) { S.mine.push({ ...pz, key, from: 'Kendi maçın' }); S.review[key] = { due: today(), step: 0 }; }
+  });
+  S.mine = S.mine.slice(-60);
+  if (g.mode === 'placement') {
+    const P = placementLevel(A, g.res === 'open' ? 'loss' : g.res, g.lvl);
+    S.elo = P.elo;
+    const si = PATH.findIndex(p => p.id === P.startLesson);
+    PATH.slice(0, Math.max(0, si)).forEach(p => { S.done[p.id] ||= 'placed'; }); // skip what they already know
+    S.bot = P.elo >= 800 ? 2 : P.elo >= 450 ? 1 : 0;
+  }
+  save();
+  const mine = A.moves.filter(m => m.color === g.color);
+  const keyIdx = A.moves.map((m, i) => i).filter(i => A.moves[i].color === g.color && ['blunder', 'mistake'].includes(A.moves[i].cls));
+  const CLS = { best: '🌟 En iyi', good: '👍 İyi', book: '📖 Kitap', inacc: '🤏 Ufak hata', mistake: '❓ Hata', blunder: '⁉️ Büyük hata' };
+  let cur = -1;
+  const pos = (ply) => { const c = new Chess(); g.moves.slice(0, ply + 1).forEach(s => c.move(s)); return c; };
+  const step = (i, speak = true) => {
+    cur = Math.max(-1, Math.min(n - 1, i));
+    ui.prog(cur + 1);
+    board.clearMarks();
+    if (cur < 0) { board.setFen(new Chess().fen()); summary(); return; }
+    const m = A.moves[cur], c = pos(cur), last = c.history({ verbose: true }).pop();
+    board.setFen(c.fen()); board.mark(last.from, 'last'); board.mark(last.to, 'last');
+    if (m.color === g.color && m.best && m.best !== m.san && ['blunder', 'mistake', 'inacc'].includes(m.cls)) {
+      // show the position BEFORE the mistake: red = what you played, green = better
+      board.clearMarks(); board.setFen(m.fen);
+      const b = new Chess(m.fen).move(m.best); board.arrow(last.from, last.to, 'r'); board.arrow(b.from, b.to, 'g');
+    }
+    const who = m.color === g.color ? 'Sen' : 'Bot';
+    document.getElementById('msg').innerHTML = `<div class="bubble"><b>${Math.floor(cur / 2) + 1}${m.color === 'w' ? '.' : '...'} ${tr(m.san)}</b> · ${who} · ${CLS[m.cls] || ''}<br>${m.text || ''}${m.best && m.best !== m.san && m.color === g.color && m.cls !== 'good' && m.cls !== 'best' && m.cls !== 'book' ? `<br><small>Kırmızı: oynadığın · yeşil: daha iyisi <b>${tr(m.best)}</b></small>` : ''}</div>`;
+    if (speak && m.phrase) coachSay(m.phrase);
+  };
+  const summary = () => {
+    const st = A.stats || {};
+    document.getElementById('msg').innerHTML = `<div class="bubble">
+      <b>Özet</b> · ${g.res === 'win' ? '🏆 Kazandın' : g.res === 'loss' ? '😵 Kaybettin' : g.res === 'draw' ? '🤝 Berabere' : '⏸ Yarım kaldı'}<br>
+      Büyük hata: <b>${st.blunders ?? 0}</b> · Hata: <b>${st.mistakes ?? 0}</b>${st.accuracy != null ? ` · İsabet: <b>%${st.accuracy}</b>` : ''}<br>
+      ${S.elo && g.mode === 'placement' ? `🎯 Tahmini seviyen: <b>~${S.elo} Elo</b>. Dersler ona göre açıldı.<br>` : ''}
+      ${(A.puzzles || []).length ? `🔁 ${(A.puzzles || []).length} hatan bulmaca olarak tekrar listesine eklendi.<br>` : ''}
+      ${(A.lessons || []).length ? '<br><b>Bu maçtan dersler:</b>' : ''}</div>
+      ${(A.lessons || []).map(l => `<button class="node" data-l="${l.lessonId}"><span class="ic">📘</span><span class="t"><b>${l.title}</b><span>${l.why}</span></span></button>`).join('')}`;
+    document.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { const i = PATH.findIndex(p => p.id === b.dataset.l); if (i >= 0) open(i); });
+    coachSay(g.mode === 'placement' ? 'levelFound' : (A.lessons || []).length ? 'lessonSuggest' : (A.stats?.blunders ? 'analysisEnd' : 'noMistakes'));
+  };
+  document.getElementById('act').innerHTML = `<div class="row"><button class="ghost" id="pv">◀</button><button class="big" id="nx" style="flex:2">${keyIdx.length ? '⏭ Sonraki hata' : '▶ Hamle hamle'}</button><button class="ghost" id="nv">▶</button></div><div class="row" style="margin-top:8px"><button class="ghost" id="sm">📋 Özet</button><button class="ghost" id="hm3">Ana sayfa</button></div>`;
+  document.getElementById('pv').onclick = () => step(cur - 1);
+  document.getElementById('nv').onclick = () => step(cur + 1);
+  document.getElementById('nx').onclick = () => { const k = keyIdx.find(i => i > cur); step(k ?? cur + 1); };
+  document.getElementById('sm').onclick = () => step(-1);
+  document.getElementById('hm3').onclick = () => home('mac');
+  step(-1);
+}
+
+// ---------- opening trainer: the student plays the line, the opponent varies ----------
+const tkey = (t) => { let x = 5381; for (const ch of t) x = (x * 33 + ch.codePointAt(0)) >>> 0; return 'o-' + x.toString(36); };
+function opening(op) {
+  const { board, ui } = scaffold('📖 ' + op.name, 1);
+  const chess = new Chess();
+  let node = op.tree, wrong = 0;
+  board.setFlip(op.color === 'b'); board.setFen(chess.fen());
+  ui.msg(`<b>${op.slogan || op.name}</b><br>${op.idea}`, tkey(op.idea));
+  const pick = (nx) => { let r = Math.random() * nx.reduce((s, x) => s + (x.w || 1), 0); return nx.find(x => (r -= (x.w || 1)) < 0) || nx[0]; };
+  const coachLine = (shown, spoken) => ui.msg('🧑‍🏫 ' + shown, spoken && tkey(spoken)); // voice reads only the fixed coach text
+  const hint = () => {
+    const want = node.next[0], b = new Chess(chess.fen()).move(want.san);
+    board.clearMarks(); board.mark(b.from, 'hl-y'); board.arrow(b.from, b.to, 'g'); wrong = Math.max(wrong, 1);
+  };
+  const done = () => {
+    board.interactive = false; ui.hint(null); ui.turn('');
+    S.openDone[op.id] = (S.openDone[op.id] || 0) + 1; S.xp += 5; save(); markDay(); sfx.ok();
+    ui.fb('ok', `✅ Hat bitti! (${S.openDone[op.id]}. kez) Rakip her denemede farklı oynayabilir.`);
+    document.getElementById('act').innerHTML = `<button class="big" id="again">🔁 Tekrar dene</button><div class="row" style="margin-top:8px"><button class="ghost" id="cont">🤖 Buradan bota karşı devam</button><button class="ghost" id="back2">📖 Açılışlar</button></div>`;
+    document.getElementById('again').onclick = () => opening(op);
+    document.getElementById('cont').onclick = () => match('coach', { moves: chess.history(), color: op.color });
+    document.getElementById('back2').onclick = () => home('acilis');
+  };
+  const next = async () => {
+    window.__node = node; window.__fen = chess.fen(); // test hook: self-test follows the line
+    if (!node.next?.length) return done();
+    if (chess.turn() === op.color) { board.interactive = true; ui.turn('Sıra sende · hattın hamlesini oyna'); ui.hint(hint, '💡 Hamleyi göster'); return; }
+    board.interactive = false; ui.hint(null); ui.turn('Rakip düşünüyor…');
+    await sleep(700);
+    if (!ui.live()) return;
+    const n = pick(node.next), m = chess.move(n.san);
+    sfx.move(); board.clearMarks(); board.mark(m.from, 'last'); board.mark(m.to, 'last'); board.setFen(chess.fen());
+    node = n; coachLine(`Rakip <b>${tr(n.san)}</b> oynadı. ${n.say || ''}`, n.say);
+    next();
+  };
+  board.onMove = (m) => {
+    const want = node.next[0];
+    if (clean(m.san) === clean(want.san)) {
+      chess.move(m.san); sfx.move(); board.clearMarks(); board.mark(m.from, 'last'); board.mark(m.to, 'hl-g'); board.setFen(chess.fen());
+      node = want; wrong = 0; coachLine('✅ ' + want.say, want.say);
+      return next();
+    }
+    board.setFen(chess.fen()); board.shake(m.from);
+    if ((want.alt || []).map(clean).includes(clean(m.san))) { ui.fb('ok', `👍 ${tr(m.san)} de oynanır, ama bu hatta <b>${tr(want.san)}</b> çalışıyoruz.`); return; }
+    wrong++; sfx.no(); coachSay('tryAgain');
+    if (wrong >= 2) { hint(); ui.fb('no', '💡 ' + want.say); } else ui.fb('no', 'Bu hatta başka bir hamle var. Tekrar dene 🙂');
+  };
+  next();
 }
 
 window.addEventListener('pointerdown', () => { if (ac?.state === 'suspended') ac.resume(); }, { passive: true });

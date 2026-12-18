@@ -9,7 +9,7 @@ export const BOT = [
   { name: 'Zor', depth: 3, noise: 15 },
 ];
 
-function evalWhite(ch) {
+export function evalWhite(ch) {
   let s = 0;
   ch.board().forEach((row, r) => row.forEach((p, f) => {
     if (!p) return;
