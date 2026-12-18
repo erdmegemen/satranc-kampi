@@ -1,0 +1,2 @@
+Piece images (img/pieces): "cburnett" set by Colin M.L. Burnett, CC BY-SA 3.0 (via lichess.org).
+vendor/chess.js: chess.js by Jeff Hlywa, BSD-2-Clause.
