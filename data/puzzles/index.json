@@ -1,0 +1,80 @@
+{
+ "mateIn1": {
+  "name": "Tek hamlede mat",
+  "count": 360,
+  "min": 411,
+  "max": 1297
+ },
+ "mateIn2": {
+  "name": "İki hamlede mat",
+  "count": 360,
+  "min": 400,
+  "max": 1293
+ },
+ "backRankMate": {
+  "name": "Arka sıra matı",
+  "count": 360,
+  "min": 400,
+  "max": 1296
+ },
+ "smotheredMate": {
+  "name": "Boğmaca mat",
+  "count": 360,
+  "min": 463,
+  "max": 1298
+ },
+ "hangingPiece": {
+  "name": "Bedava taş",
+  "count": 360,
+  "min": 417,
+  "max": 1297
+ },
+ "fork": {
+  "name": "Çatal",
+  "count": 360,
+  "min": 523,
+  "max": 1298
+ },
+ "pin": {
+  "name": "Çivi",
+  "count": 360,
+  "min": 509,
+  "max": 1299
+ },
+ "skewer": {
+  "name": "Şiş",
+  "count": 360,
+  "min": 553,
+  "max": 1298
+ },
+ "discoveredAttack": {
+  "name": "Açılan saldırı",
+  "count": 360,
+  "min": 494,
+  "max": 1294
+ },
+ "trappedPiece": {
+  "name": "Kapana kısılan taş",
+  "count": 247,
+  "min": 631,
+  "max": 1297
+ },
+ "capturingDefender": {
+  "name": "Savunucuyu al",
+  "count": 243,
+  "min": 653,
+  "max": 1299
+ },
+ "deflection": {
+  "name": "Saptırma",
+  "count": 313,
+  "min": 527,
+  "max": 1295
+ },
+ "promotion": {
+  "name": "Piyon terfisi",
+  "count": 360,
+  "min": 434,
+  "max": 1297
+ }
+}

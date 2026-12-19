@@ -8,7 +8,7 @@ import('../data/openings.js').then(m => { OPENINGS = m.OPENINGS; if (TAB === 'ac
 
 // ---------- state ----------
 const KEY = 'satranc.v1';
-const DEF = { done: {}, xp: 0, days: [], review: {}, fails: {}, ses: true, sound: true, bot: 0, color: 'w', elo: 0, games: [], mine: [], openDone: {} };
+const DEF = { done: {}, xp: 0, days: [], review: {}, fails: {}, ses: true, sound: true, bot: 0, color: 'w', elo: 0, games: [], mine: [], openDone: {}, prate: 600, psolved: {} };
 let saved = {}; try { saved = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch { }
 const S = Object.assign({}, DEF, saved);
 for (const k in DEF) if (typeof S[k] !== typeof DEF[k] || Array.isArray(S[k]) !== Array.isArray(DEF[k])) S[k] = DEF[k]; // wrong-typed field -> default
@@ -79,7 +79,7 @@ function home(tab = TAB) {
   const due = Object.entries(S.review).filter(([, r]) => r.due <= today()).length;
   const week = (() => { const wd = (new Date().getDay() + 6) % 7; return Array.from({ length: 7 }, (_, i) => S.days.includes(addDays(i - wd))); })();
   const pct = Math.round(idx / PATH.length * 100);
-  const tabs = `<div class="tabs">${[['ders', '📘 Dersler'], ['mac', '♟ Maç'], ['acilis', '📖 Açılışlar']].map(([k, t]) => `<button data-tab="${k}" class="${k === TAB ? 'on' : ''}">${t}</button>`).join('')}</div>`;
+  const tabs = `<div class="tabs">${[['ders', '📘 Ders'], ['taktik', '🧩 Taktik'], ['mac', '♟ Maç'], ['acilis', '📖 Açılış']].map(([k, t]) => `<button data-tab="${k}" class="${k === TAB ? 'on' : ''}">${t}</button>`).join('')}</div>`;
   let body = '';
   if (TAB === 'ders') body = `
   <div class="hero">
@@ -115,6 +115,15 @@ function home(tab = TAB) {
   <div class="lvl"><h3>Son maçlar</h3><small>Dokun: hamle hamle sesli analiz</small>
     <div class="nodes">${S.games.length ? S.games.map((g, i) => `<button class="node" data-g="${i}"><span class="ic">${g.res === 'win' ? '🏆' : g.res === 'loss' ? '😵' : g.res === 'draw' ? '🤝' : '⏸'}</span><span class="t"><b>${g.mode === 'placement' ? 'Seviye maçı' : 'Bot: ' + BOT[g.lvl].name} · ${g.color === 'w' ? 'Beyaz' : 'Siyah'}</b><span>${g.d} · ${Math.ceil(g.moves.length / 2)} hamle</span></span></button>`).join('') : '<p class="muted">Henüz maç yok.</p>'}</div>
   </div>`;
+  if (TAB === 'taktik') {
+    const ix = PIDX || {};
+    if (!PIDX) pidx().then(() => TAB === 'taktik' && document.querySelector('.tabs') && home());
+    body = `<div class="hero"><h2>🧩 Bulmaca puanın: ${S.prate}</h2><p>Gerçek oyunlardan binlerce bulmaca. Seviyene göre gelir, çözdükçe zorlaşır.</p>
+      <button class="big" id="mix">⚡ Karışık 10 bulmaca</button></div>
+      <div class="lvl"><h3>Temalar</h3><small>Bir temayı seç, sadece onu çalış</small>
+      <div class="nodes">${Object.entries(ix).map(([k, v]) => `<button class="node" data-t="${k}"><span class="ic">🧩</span><span class="t"><b>${v.name}</b><span>${v.count} bulmaca · ⭐ ${v.min}-${v.max}</span></span></button>`).join('') || '<p class="muted">Yükleniyor…</p>'}</div></div>
+      <p class="muted center">Bulmacalar: lichess.org bulmaca veritabanı (CC0)</p>`;
+  }
   if (TAB === 'acilis') {
     const groups = {};
     OPENINGS.forEach(o => { (groups[o.color] ||= {}); (groups[o.color][o.cat] ||= []).push(o); });
@@ -132,6 +141,8 @@ function home(tab = TAB) {
   on('go', () => open(idx)); on('rev', review);
   on('coachm', () => match('coach')); on('place', () => match('placement')); on('fp', () => match('free'));
   document.querySelectorAll('[data-g]').forEach(b => b.onclick = () => analysis(S.games[+b.dataset.g]));
+  on('mix', () => tactics(Object.keys(PIDX || {})));
+  document.querySelectorAll('[data-t]').forEach(b => b.onclick = () => tactics([b.dataset.t]));
   document.querySelectorAll('[data-o]').forEach(b => b.onclick = () => opening(OPENINGS.find(o => o.id === b.dataset.o)));
   document.querySelectorAll('.node[data-i]').forEach(b => b.addEventListener('click', () => { const i = +b.dataset.i; if (i <= idx) open(i); else toast('Önce öncekini bitir 🔒'); }));
   on('snd', () => { S.sound = !S.sound; save(); home(); });
@@ -513,6 +524,51 @@ async function analysis(g) {
   document.getElementById('sm').onclick = () => step(-1);
   document.getElementById('hm3').onclick = () => home('mac');
   step(-1);
+}
+
+// ---------- tactics: Lichess CC0 puzzles by theme, matched to the student's puzzle rating ----------
+const PT = {
+  mateIn1: 'Şah çek, kaçış karelerini say. Tek hamlede mat var.', mateIn2: 'Önce zorlayıcı hamle: şah çek ya da büyük tehdit yap.',
+  backRankMate: 'Rakip şahın arka sırası kapalı mı? Kale ya da vezir oraya girebilir mi?', smotheredMate: 'Şahın etrafı kendi taşlarıyla dolu. Atla şah çekebilir misin?',
+  hangingPiece: 'Korunmayan bir rakip taşı var. Bul ve al.', fork: 'Tek taşla iki hedefe aynı anda saldırabileceğin kare var mı?',
+  pin: 'Bir taş arkasındaki daha değerli taşı koruyor mu? Onu kıpırdatamaz hâle getir.', skewer: 'Değerli taşa saldır; kaçınca arkasındaki taşı al.',
+  discoveredAttack: 'Bir taşını oynatınca arkasındaki taşın saldırısı açılıyor mu?', trappedPiece: 'Rakibin kaçacak yeri olmayan bir taşı var mı?',
+  capturingDefender: 'Önemli bir taşı koruyan savunucuyu al.', deflection: 'Rakip taşı görevinden uzaklaştır, sonra açılan kareyi kullan.',
+  promotion: 'Piyonunu vezire çıkarmanın yolunu bul.',
+};
+let PIDX = null;
+const pidx = async () => PIDX ||= await fetch('data/puzzles/index.json').then(r => r.json()).catch(() => ({}));
+const PCACHE = {};
+const ptheme = async (t) => PCACHE[t] ||= await fetch(`data/puzzles/${t}.json`).then(r => r.json());
+
+async function tactics(themes) {
+  const pool = (await Promise.all(themes.map(async t => (await ptheme(t)).map(p => ({ p, t }))))).flat();
+  const r0 = S.prate || S.elo || 600;
+  // nearest unsolved puzzles to the student's rating, then shuffled
+  const near = pool.filter(x => !S.psolved[x.p[0]]).sort((a, b) => Math.abs(a.p[3] - r0) - Math.abs(b.p[3] - r0)).slice(0, 40);
+  const set = near.map(x => [Math.random(), x]).sort((a, b) => a[0] - b[0]).slice(0, 10).map(x => x[1]);
+  if (!set.length) return toast('Bu temada çözülmemiş bulmaca kalmadı 🎉');
+  const { board, ui } = scaffold('🧩 Taktik', set.length);
+  let good = 0;
+  for (let i = 0; i < set.length; i++) {
+    const { p: [id, fen, moves, rating], t } = set[i];
+    const ex = { fen, moves: moves.split(' '), hint: PT[t], explain: 'Bulmaca puanı ' + rating + '.', goal: t.startsWith('mate') || t.endsWith('Mate') ? 'mate' : undefined };
+    ui.prog(i);
+    ui.msg(`<b>${i + 1}/${set.length}</b> · ${PIDX?.[t]?.name || ''} · ⭐ ${rating}<br>En iyi hamleyi bul.`);
+    const res = await runExercise(board, ex, ui);
+    if (!ui.live()) return;
+    const exp = 1 / (1 + 10 ** ((rating - S.prate) / 400));
+    S.prate = Math.round(Math.max(200, S.prate + 32 * ((res === 'clean' ? 1 : res === 'help' ? 0.5 : 0) - exp)));
+    S.psolved[id] = 1;
+    if (res === 'clean') { good++; S.xp += 5; }
+    else { const key = 'p-' + id; if (!S.mine.some(x => x.key === key)) S.mine.push({ ...ex, key, q: 'En iyi hamleyi bul.', from: 'Taktik' }); award(res, key); }
+    S.mine = S.mine.slice(-60); save();
+  }
+  markDay(); sfx.win(); if (good >= 7) confetti();
+  h(`<div class="hero center" style="margin-top:18vh"><h2 style="font-size:30px">🧩 ${good}/${set.length}</h2><p>Bulmaca puanın: <b>${S.prate}</b>. Kaçırdıkların tekrar listesine eklendi.</p></div>
+    <button class="big" id="again">🔁 10 bulmaca daha</button><button class="ghost" id="hm4">Ana sayfa</button>`);
+  document.getElementById('again').onclick = () => tactics(themes);
+  document.getElementById('hm4').onclick = () => home('taktik');
 }
 
 // ---------- opening trainer: the student plays the line, the opponent varies ----------
