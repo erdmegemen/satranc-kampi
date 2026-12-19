@@ -107,3 +107,10 @@ a{color:#b9a8ff}
 .node.op{cursor:default}
 .try{flex:none;background:var(--acc2);color:#05241b;font-weight:800;border-radius:12px;padding:10px 14px}
 .bubble small{color:var(--mute)}
+.acct{background:none;padding:0;margin-left:2px}
+.signin{display:inline-block;background:var(--acc);color:#fff;font-weight:800;font-size:13px;padding:7px 12px;border-radius:99px}
+.av{border-radius:50%;object-fit:cover;flex:none;display:inline-grid;place-items:center;background:var(--acc);color:#fff;font-weight:800;vertical-align:middle}
+.avwrap{display:inline-flex;flex-direction:column;align-items:center;gap:4px;cursor:pointer;color:var(--mute)}
+.in{width:100%;background:var(--bg2);border:1px solid var(--line);color:var(--tx);border-radius:12px;padding:12px;font:inherit;margin:6px 0;-webkit-user-select:text;user-select:text}
+textarea.in{resize:vertical}
+.xbtn{background:none;color:var(--mute);font-size:18px;padding:6px 8px;flex:none}

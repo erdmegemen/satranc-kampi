@@ -2,6 +2,7 @@ import { Chess } from '../vendor/chess.js';
 import { Board } from './board.js';
 import { LEVELS } from '../data/levels.js';
 import { BOT, botMove } from './bot.js';
+import * as cloud from './cloud.js';
 import { checkMove, analyzeGame, placementLevel, PHRASES } from './coach.js';
 let OPENINGS = []; // loaded lazily: a broken/missing openings file must not take the whole app down
 import('../data/openings.js').then(m => { OPENINGS = m.OPENINGS; if (TAB === 'acilis' && document.querySelector('.tabs')) home(); }).catch(() => { });
@@ -13,7 +14,7 @@ let saved = {}; try { saved = JSON.parse(localStorage.getItem(KEY) || '{}') || {
 const S = Object.assign({}, DEF, saved);
 for (const k in DEF) if (typeof S[k] !== typeof DEF[k] || Array.isArray(S[k]) !== Array.isArray(DEF[k])) S[k] = DEF[k]; // wrong-typed field -> default
 if (!(S.bot >= 0 && S.bot <= 2)) S.bot = 0;
-const save = () => localStorage.setItem(KEY, JSON.stringify(S));
+const save = () => { S.updatedAt = Date.now(); localStorage.setItem(KEY, JSON.stringify(S)); cloud.pushState(S); };
 // local calendar date (toISOString is UTC: in Turkey 00-03 would count as yesterday)
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const today = () => ymd(new Date());
@@ -112,8 +113,9 @@ function home(tab = TAB) {
   </div>
   <button class="ghost" id="place">🎯 ${S.elo ? 'Seviyemi yeniden ölç' : 'Seviye belirleme maçı'}</button>
   <button class="ghost" id="fp">🤖 Serbest oyun (eğitmensiz)</button>
+  <button class="ghost" id="impg">📋 Arkadaşla oynadığım maçı analiz et</button>
   <div class="lvl"><h3>Son maçlar</h3><small>Dokun: hamle hamle sesli analiz</small>
-    <div class="nodes">${S.games.length ? S.games.map((g, i) => `<button class="node" data-g="${i}"><span class="ic">${g.res === 'win' ? '🏆' : g.res === 'loss' ? '😵' : g.res === 'draw' ? '🤝' : '⏸'}</span><span class="t"><b>${g.mode === 'placement' ? 'Seviye maçı' : 'Bot: ' + BOT[g.lvl].name} · ${g.color === 'w' ? 'Beyaz' : 'Siyah'}</b><span>${g.d} · ${Math.ceil(g.moves.length / 2)} hamle</span></span></button>`).join('') : '<p class="muted">Henüz maç yok.</p>'}</div>
+    <div class="nodes">${S.games.length ? S.games.map((g, i) => `<button class="node" data-g="${i}"><span class="ic">${g.res === 'win' ? '🏆' : g.res === 'loss' ? '😵' : g.res === 'draw' ? '🤝' : '⏸'}</span><span class="t"><b>${g.vs ? '👥 ' + esc(g.vs) : g.mode === 'placement' ? 'Seviye maçı' : 'Bot: ' + BOT[g.lvl].name} · ${g.color === 'w' ? 'Beyaz' : 'Siyah'}</b><span>${g.d} · ${Math.ceil(g.moves.length / 2)} hamle</span></span></button>`).join('') : '<p class="muted">Henüz maç yok.</p>'}</div>
   </div>`;
   if (TAB === 'taktik') {
     const ix = PIDX || {};
@@ -133,11 +135,13 @@ function home(tab = TAB) {
         <div class="node op"><span class="ic">${S.openDone[o.id] ? '✓' : '📖'}</span><span class="t"><b>${o.name}</b><span>${o.idea}</span></span><button class="try" data-o="${o.id}">Dene</button></div>`).join('')}</div>`).join('')}
     </div>`).join('') + '<p class="muted center">Her denemede rakip farklı cevap verebilir. Eğitmen "rakip bunu yaparsa şunu yap" diye anlatır.</p>';
   }
-  h(`<div class="top"><h1>♞ Satranç Kampı</h1><span class="pill">⚡ ${S.xp} XP</span></div>${tabs}${body}
+  h(`<div class="top"><h1>♞ Satranç Kampı</h1><span class="pill">⚡ ${S.xp} XP</span><button class="acct" id="acct">${cloud.user() ? avatar(cloud.user(), 34) : '<span class="signin">Giriş</span>'}</button></div>${tabs}${body}
   <div class="row"><button class="ghost" id="snd">${S.sound ? '🔊' : '🔇'} Ses</button><button class="ghost" id="vc">${S.ses ? '🗣️ Anlatım açık' : '🗣️ Anlatım kapalı'}</button></div>
   <p class="muted center">Taş görselleri: Colin M.L. Burnett (CC BY-SA 3.0) · Hamle motoru: chess.js · Ses: Gemini TTS</p>`);
   const on = (id, fn) => { const e = document.getElementById(id); if (e) e.onclick = fn; };
   document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => home(b.dataset.tab));
+  on('acct', account);
+  on('impg', importGame);
   on('go', () => open(idx)); on('rev', review);
   on('coachm', () => match('coach')); on('place', () => match('placement')); on('fp', () => match('free'));
   document.querySelectorAll('[data-g]').forEach(b => b.onclick = () => analysis(S.games[+b.dataset.g]));
@@ -571,6 +575,168 @@ async function tactics(themes) {
   document.getElementById('hm4').onclick = () => home('taktik');
 }
 
+// ---------- account: sign in, profile, friends, live friend games, game import ----------
+const esc = (t) => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const avatar = (p, size = 40) => p?.photo ? `<img class="av" src="${esc(p.photo)}" style="width:${size}px;height:${size}px">` : `<span class="av" style="width:${size}px;height:${size}px;font-size:${size / 2.2}px">${esc((p?.name || p?.username || '?')[0].toUpperCase())}</span>`;
+let unwatch = null;
+const stopWatch = () => { unwatch?.(); unwatch = null; };
+
+async function account() {
+  stopWatch();
+  if (!cloud.enabled) {
+    h(`<div class="top"><button class="back" id="bk">‹</button><h1>👤 Hesap</h1></div>
+      <div class="hero"><h2>Hesaplar çok yakında</h2><p>Bulut kaydı, arkadaş ekleme ve online maç birazdan açılacak. O zamana kadar ilerlemen bu cihazda saklanıyor.</p></div>`);
+    return document.getElementById('bk').onclick = () => home();
+  }
+  h(`<div class="top"><button class="back" id="bk">‹</button><h1>👤 Hesap</h1></div><p class="muted center">Yükleniyor…</p>`);
+  document.getElementById('bk').onclick = () => home();
+  await cloud.ready();
+  const u = cloud.user();
+  if (!u) return signInScreen();
+  const fr = await cloud.profiles(u.friends || []);
+  h(`<div class="top"><button class="back" id="bk">‹</button><h1>👤 Hesap</h1></div>
+    <div class="hero center">
+      <label class="avwrap">${avatar(u, 84)}<input type="file" id="ph" accept="image/*" hidden><small>📷 değiştir</small></label>
+      <h2>${esc(u.name || 'İsimsiz')}</h2><p>${u.username ? '@' + esc(u.username) : 'Arkadaşların seni bulsun diye kullanıcı adı seç 👇'}</p>
+    </div>
+    <div class="lvl"><h3>Profil</h3>
+      <input class="in" id="nm" placeholder="Adın" maxlength="40" value="${esc(u.name)}">
+      <input class="in" id="un" placeholder="kullanici_adi" maxlength="20" value="${esc(u.username)}" autocapitalize="off" autocorrect="off">
+      <button class="ghost" id="sv">💾 Kaydet</button></div>
+    <div class="lvl"><h3>👥 Arkadaşlar</h3>
+      <div class="row"><input class="in" id="fu" placeholder="Arkadaşının kullanıcı adı" autocapitalize="off" autocorrect="off"><button class="try" id="fa" style="flex:none">Ekle</button></div>
+      <div class="nodes">${fr.map(f => `<div class="node op">${avatar(f)}<span class="t"><b>${esc(f.name || f.username)}</b><span>@${esc(f.username)}</span></span><button class="try" data-inv="${f.uid}">⚔️ Oyna</button><button class="xbtn" data-rm="${f.uid}">✕</button></div>`).join('') || '<p class="muted">Henüz arkadaş yok.</p>'}</div></div>
+    <div class="lvl"><h3>♟ Arkadaş maçları</h3><div class="nodes" id="gl"><p class="muted">Yükleniyor…</p></div>
+      <button class="ghost" id="imp" style="margin-top:10px">📋 Başka yerde oynanan maçı içe aktar</button></div>
+    <div class="row"><button class="ghost" id="so">Çıkış yap</button><button class="ghost" id="del">Hesabı sil</button></div>
+    <p class="muted center">Profilin (ad, kullanıcı adı, fotoğraf) giriş yapmış kullanıcılara görünür. İlerlemen yalnız sana açık.</p>`);
+  const on = (id, fn) => { const e = document.getElementById(id); if (e) e.onclick = fn; };
+  const tryDo = async (fn, ok) => { try { await fn(); if (ok) toast(ok); account(); } catch (e) { toast(e.message || 'Olmadı'); } };
+  on('bk', () => { stopWatch(); home(); });
+  on('sv', () => tryDo(async () => { await cloud.saveProfile({ name: document.getElementById('nm').value.trim() }); const un = document.getElementById('un').value.trim().toLowerCase(); if (un && un !== u.username) await cloud.claimUsername(un); }, 'Kaydedildi ✅'));
+  on('fa', () => tryDo(() => cloud.addFriend(document.getElementById('fu').value), 'Arkadaş eklendi 👥'));
+  on('imp', () => { stopWatch(); importGame(); });
+  on('so', () => tryDo(() => cloud.signOut(), 'Çıkış yapıldı'));
+  on('del', () => { if (confirm('Hesabın ve buluttaki tüm verin kalıcı olarak silinecek. Bu cihazdaki ilerleme kalır. Emin misin?')) tryDo(() => cloud.deleteAccount(), 'Hesap silindi'); });
+  document.getElementById('ph').onchange = (e) => { const f = e.target.files[0]; if (f) tryDo(async () => cloud.saveProfile({ photo: await shrink(f) }), 'Fotoğraf güncellendi 📷'); };
+  document.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => tryDo(() => cloud.removeFriend(b.dataset.rm)));
+  document.querySelectorAll('[data-inv]').forEach(b => b.onclick = () => tryDo(async () => { const f = fr.find(x => x.uid === b.dataset.inv); if (!u.username) throw new Error('Önce kullanıcı adı seç'); const id = await cloud.invite(f, Math.random() < 0.5 ? 'w' : 'b'); friendGame(id); }));
+  unwatch = cloud.watchGames(list => {
+    const gl = document.getElementById('gl'); if (!gl) return;
+    const opp = (g) => g.w.uid === u.uid ? g.b : g.w;
+    gl.innerHTML = list.filter(g => g.status !== 'declined').map(g => {
+      const mine = g.w.uid === u.uid ? 'w' : 'b', res = g.status === 'done' ? (g.result === '1/2-1/2' ? '🤝' : (g.result === '1-0') === (mine === 'w') ? '🏆' : '😵') : '';
+      const act = g.status === 'invite' ? (g.by === u.uid ? '<span class="muted">bekliyor</span>' : `<button class="try" data-acc="${g.id}">Kabul</button><button class="xbtn" data-dec="${g.id}">✕</button>`)
+        : g.status === 'active' ? `<button class="try" data-go="${g.id}">Devam</button>` : `<button class="try" data-an="${g.id}">📊 Analiz</button>`;
+      return `<div class="node op">${avatar(opp(g))}<span class="t"><b>${res} ${esc(opp(g).name || opp(g).username)}</b><span>${mine === 'w' ? 'Beyaz' : 'Siyah'} · ${Math.ceil(g.moves.length / 2)} hamle · ${g.status === 'invite' ? 'davet' : g.status === 'active' ? 'oynanıyor' : 'bitti'}</span></span>${act}</div>`;
+    }).join('') || '<p class="muted">Arkadaşını "⚔️ Oyna" ile davet et.</p>';
+    gl.querySelectorAll('[data-acc]').forEach(b => b.onclick = async () => { await cloud.accept(b.dataset.acc); friendGame(b.dataset.acc); });
+    gl.querySelectorAll('[data-dec]').forEach(b => b.onclick = () => cloud.decline(b.dataset.dec));
+    gl.querySelectorAll('[data-go]').forEach(b => b.onclick = () => friendGame(b.dataset.go));
+    gl.querySelectorAll('[data-an]').forEach(b => b.onclick = () => { stopWatch(); const g = list.find(x => x.id === b.dataset.an); analysis(friendRecord(g, u.uid)); });
+  });
+}
+
+function friendRecord(g, uid) {
+  const color = g.w.uid === uid ? 'w' : 'b', opp = color === 'w' ? g.b : g.w;
+  const res = g.result === '1/2-1/2' ? 'draw' : !g.result ? 'open' : (g.result === '1-0') === (color === 'w') ? 'win' : 'loss';
+  return { d: new Date(g.created).toISOString().slice(0, 10), moves: g.moves, color, res, lvl: 1, mode: 'friend', vs: opp.name || opp.username };
+}
+
+// photo -> 160px JPEG data URL (fits in the profile doc, no storage bucket needed)
+function shrink(file) {
+  return new Promise((ok, no) => {
+    const img = new Image();
+    img.onload = () => { const c = document.createElement('canvas'), s = 160, k = Math.max(s / img.width, s / img.height); c.width = c.height = s; c.getContext('2d').drawImage(img, (s - img.width * k) / 2, (s - img.height * k) / 2, img.width * k, img.height * k); ok(c.toDataURL('image/jpeg', 0.75)); URL.revokeObjectURL(img.src); };
+    img.onerror = () => no(new Error('Fotoğraf okunamadı'));
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+function signInScreen() {
+  h(`<div class="top"><button class="back" id="bk">‹</button><h1>👤 Giriş yap</h1></div>
+    <div class="hero"><h2>Hesabını aç</h2><p>İlerlemen kaybolmasın, her cihazda devam et, arkadaşlarınla oyna ve maçlarınızı analiz et.</p>
+      <button class="big" id="gg">G Google ile devam et</button></div>
+    <div class="lvl"><h3>ya da e-posta ile</h3>
+      <input class="in" id="em" type="email" placeholder="E-posta" autocapitalize="off" autocomplete="email">
+      <input class="in" id="pw" type="password" placeholder="Şifre (en az 6 karakter)" autocomplete="current-password">
+      <div class="row"><button class="ghost" id="li">Giriş yap</button><button class="ghost" id="su">Kayıt ol</button></div>
+      <button class="hintbtn" id="fp">Şifremi unuttum</button></div>
+    <p class="muted center">Hesap açmadan da tüm dersleri kullanabilirsin; ilerlemen o zaman sadece bu cihazda kalır.</p>`);
+  const v = (id) => document.getElementById(id).value.trim();
+  const tr = { 'auth/invalid-credential': 'E-posta ya da şifre yanlış', 'auth/email-already-in-use': 'Bu e-posta zaten kayıtlı, giriş yap', 'auth/weak-password': 'Şifre en az 6 karakter olmalı', 'auth/invalid-email': 'E-posta geçersiz' };
+  const go = async (fn) => { try { await fn(); } catch (e) { toast(tr[e.code] || e.message); } };
+  document.getElementById('bk').onclick = () => home();
+  document.getElementById('gg').onclick = () => go(cloud.signInGoogle);
+  document.getElementById('li').onclick = () => go(() => cloud.signInEmail(v('em'), document.getElementById('pw').value));
+  document.getElementById('su').onclick = () => go(() => cloud.signUpEmail(v('em'), document.getElementById('pw').value));
+  document.getElementById('fp').onclick = () => go(async () => { await cloud.resetPassword(v('em')); toast('Sıfırlama e-postası gönderildi'); });
+}
+
+// ---------- live game vs a friend ----------
+function friendGame(id) {
+  stopWatch();
+  const { board, ui } = scaffold('⚔️ Arkadaş maçı', 1);
+  const uid = cloud.user().uid;
+  let color, last = -1, saved = false;
+  document.getElementById('act').innerHTML = `<div class="row"><button class="ghost" id="rs">🏳️ Teslim ol</button><button class="ghost" id="bk2">↩ Hesap</button></div>`;
+  document.getElementById('bk2').onclick = () => account();
+  document.getElementById('rs').onclick = () => confirm('Teslim olmak istiyor musun?') && cloud.resign(id);
+  board.onMove = (m) => { board.interactive = false; sfx.move(); cloud.move(id, m.san).catch(e => { toast(e.message); board.interactive = true; }); };
+  unwatch = cloud.watchGame(id, (g) => {
+    if (!ui.live()) return stopWatch();
+    color = g.w.uid === uid ? 'w' : 'b';
+    const opp = color === 'w' ? g.b : g.w, c = new Chess();
+    g.moves.forEach(m => c.move(m));
+    board.setFlip(color === 'b');
+    board.clearMarks(); const lm = c.history({ verbose: true }).pop(); if (lm) { board.mark(lm.from, 'last'); board.mark(lm.to, 'last'); }
+    board.setFen(c.fen());
+    if (g.moves.length > last && last >= 0 && lm && (c.turn() === color)) sfx.move();
+    last = g.moves.length;
+    if (g.status === 'invite') { ui.msg(`${avatar(opp, 28)} <b>${esc(opp.name || opp.username)}</b> davetini bekliyor… Kabul edince oyun başlar.`); board.interactive = false; ui.turn(''); return; }
+    if (g.status === 'declined') { ui.msg('Davet reddedildi.'); board.interactive = false; return; }
+    if (g.status === 'done') {
+      board.interactive = false; ui.turn('');
+      const rec = friendRecord(g, uid);
+      ui.fb(rec.res === 'win' ? 'ok' : 'no', rec.res === 'win' ? '🏆 Kazandın!' : rec.res === 'loss' ? '😵 Kaybettin. Analizde nerede kaçtığını görelim.' : '🤝 Berabere.');
+      if (!saved && g.moves.length >= 4) { saved = true; S.games = [rec, ...S.games].slice(0, 10); save(); markDay(); }
+      document.getElementById('act').innerHTML = `<button class="big" id="an">📊 Sesli maç analizi</button><button class="ghost" id="bk3">↩ Hesap</button>`;
+      document.getElementById('an').onclick = () => { stopWatch(); analysis(rec); };
+      document.getElementById('bk3').onclick = () => account();
+      return;
+    }
+    const my = c.turn() === color;
+    board.interactive = my;
+    ui.msg(`${avatar(opp, 28)} <b>${esc(opp.name || opp.username)}</b> · sen ${color === 'w' ? '⚪ beyaz' : '⚫ siyah'}`);
+    ui.turn(my ? 'Sıra sende' + (c.inCheck() ? ' · ŞAH! ⚠️' : '') : 'Rakip düşünüyor…');
+  });
+}
+
+// ---------- import a game played elsewhere (chess.com, over the board) ----------
+function importGame() {
+  h(`<div class="top"><button class="back" id="bk">‹</button><h1>📋 Maç içe aktar</h1></div>
+    <div class="lvl"><h3>Hamleleri yapıştır</h3><small>chess.com'da maç → Paylaş → PGN kopyala. Ya da elle: 1. e4 e5 2. Nf3 ...</small>
+      <textarea class="in" id="pg" rows="7" placeholder="1. e4 e5 2. Nf3 Nc6 ..."></textarea>
+      <input class="in" id="vs" placeholder="Rakibin adı (isteğe bağlı)" maxlength="30">
+      <div class="row"><button class="ghost" id="cw">⚪ Ben beyazdım</button><button class="ghost" id="cb">⚫ Ben siyahtım</button></div></div>`);
+  document.getElementById('bk').onclick = () => cloud.user() ? account() : home('mac');
+  const go = (color) => {
+    const txt = document.getElementById('pg').value, c = new Chess();
+    try { c.loadPgn(txt); } catch {
+      // plain move list: drop move numbers / results, keep SAN tokens
+      try { txt.replace(/\{[^}]*\}|\([^)]*\)|\d+\.(\.\.)?|1-0|0-1|1\/2-1\/2|\*/g, ' ').split(/\s+/).filter(Boolean).forEach(t => c.move(t)); } catch { return toast('Hamleler okunamadı, kontrol et'); }
+    }
+    const moves = c.history();
+    if (moves.length < 4) return toast('En az birkaç hamle gerekli');
+    const res = c.isCheckmate() ? (c.turn() !== color ? 'win' : 'loss') : c.isDraw() ? 'draw' : 'open';
+    const rec = { d: today(), moves, color, res, lvl: 1, mode: 'import', vs: document.getElementById('vs').value.trim() || 'Arkadaş' };
+    S.games = [rec, ...S.games].slice(0, 10); save();
+    analysis(rec);
+  };
+  document.getElementById('cw').onclick = () => go('w');
+  document.getElementById('cb').onclick = () => go('b');
+}
+
 // ---------- opening trainer: the student plays the line, the opponent varies ----------
 const tkey = (t) => { let x = 5381; for (const ch of t) x = (x * 33 + ch.codePointAt(0)) >>> 0; return 'o-' + x.toString(36); };
 function opening(op) {
@@ -622,5 +788,10 @@ function opening(op) {
 }
 
 window.addEventListener('pointerdown', () => { if (ac?.state === 'suspended') ac.resume(); }, { passive: true });
+cloud.onAuth(async (u) => {
+  if (u) { try { Object.assign(S, await cloud.pullState(S)); localStorage.setItem(KEY, JSON.stringify(S)); cloud.pushState(S); } catch { } }
+  if (document.querySelector('.tabs')) home(); else if (document.querySelector('h1')?.textContent.includes('Hesap') || document.querySelector('h1')?.textContent.includes('Giriş')) account();
+});
+if (cloud.wasSignedIn()) cloud.ready();
 home();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { }); // offline is a bonus, never block the app
