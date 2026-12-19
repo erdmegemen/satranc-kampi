@@ -54,7 +54,7 @@ export async function claimUsername(name) {
   await F.runTransaction(db, async (t) => {
     const ref = F.doc(db, 'usernames', name), s = await t.get(ref);
     if (s.exists() && s.data().uid !== me.uid) throw new Error('Bu kullanıcı adı alınmış');
-    t.set(ref, { uid: me.uid });
+    if (!s.exists()) t.set(ref, { uid: me.uid }); // rules allow create only, no update
     if (old && old !== name) t.delete(F.doc(db, 'usernames', old));
     t.update(F.doc(db, 'users', me.uid), { username: name });
   });
